@@ -67,16 +67,11 @@ export function RoutingKeyModal({
 	const [isGenerating, setIsGenerating] = useState(false);
 	const [newlyCreatedKey, setNewlyCreatedKey] = useState<string | null>(initialKey);
 	const [viewingGuideKey, setViewingGuideKey] = useState<string | null>(null);
-	const [activeTab, setActiveTab] = useState<"native_code" | "deploy" | "env_file" | "ai_prompt" | "resend_code">("native_code");
+	const [activeTab, setActiveTab] = useState<"native_code" | "deploy" | "env_file" | "ai_prompt" | "custom_sender_prompt" | "resend_code">("native_code");
 	const [codeLang, setCodeLang] = useState<"typescript" | "python" | "curl">("typescript");
 	const [deployTarget, setDeployTarget] = useState<"vercel" | "cloudflare" | "docker" | "github">("vercel");
-	
-	const [copiedKey, setCopiedKey] = useState(false);
-	const [copiedCode, setCopiedCode] = useState(false);
-	const [copiedDeploy, setCopiedDeploy] = useState(false);
-	const [copiedPrompt, setCopiedPrompt] = useState(false);
-	const [copiedEnv, setCopiedEnv] = useState(false);
-	const [copiedResend, setCopiedResend] = useState(false);
+
+	const [copiedTarget, setCopiedTarget] = useState<"key" | "prompt" | "custom_sender" | "code" | "deploy" | "env" | "resend" | null>(null);
 
 	React.useEffect(() => {
 		if (initialKey) {
@@ -90,28 +85,16 @@ export function RoutingKeyModal({
 		? window.location.origin
 		: "https://mail.orbitsaas.cloud";
 
-	const copyToClipboard = async (text: string, type: "key" | "prompt" | "code" | "deploy" | "env" | "resend") => {
+	const copyToClipboard = async (
+		text: string,
+		type: "key" | "prompt" | "custom_sender" | "code" | "deploy" | "env" | "resend",
+	) => {
 		try {
 			await navigator.clipboard.writeText(text);
-			if (type === "key") {
-				setCopiedKey(true);
-				setTimeout(() => setCopiedKey(false), 2000);
-			} else if (type === "prompt") {
-				setCopiedPrompt(true);
-				setTimeout(() => setCopiedPrompt(false), 2000);
-			} else if (type === "code") {
-				setCopiedCode(true);
-				setTimeout(() => setCopiedCode(false), 2000);
-			} else if (type === "deploy") {
-				setCopiedDeploy(true);
-				setTimeout(() => setCopiedDeploy(false), 2000);
-			} else if (type === "env") {
-				setCopiedEnv(true);
-				setTimeout(() => setCopiedEnv(false), 2000);
-			} else if (type === "resend") {
-				setCopiedResend(true);
-				setTimeout(() => setCopiedResend(false), 2000);
-			}
+			setCopiedTarget(type);
+			setTimeout(() => {
+				setCopiedTarget((current) => (current === type ? null : current));
+			}, 2000);
 		} catch (err) {
 			console.error("Failed to copy:", err);
 		}
@@ -339,6 +322,110 @@ Please configure email delivery in this codebase with the following instructions
 3. Verification:
    Send a test email to verify delivery. Expect HTTP 200 with message \`id\`.`;
 
+	const customSenderAiPrompt = (key: string) => `### TASK: Implement Custom Dynamic Sender Display Names with OrbitMail
+We are using OrbitMail (${hostUrl}/api/v1/send) for project "${projectName}" (\`${projectSlug}\`) with API key \`${key}\`.
+
+Goal: When recipients receive emails (in Gmail, Outlook, Apple Mail, etc.), show a customized sender display name per project, store, or email category — for example:
+- Store / project only: \`"${projectName}"\` or \`"storename"\`
+- Category-specific: \`"storename_notification"\`, \`"storename_payment"\`, \`"storename_alerts"\`, \`"Acme Store Support"\`
+
+How OrbitMail Handles Sender Display Names:
+- Format the RFC 5322 \`from\` field as: \`"Custom Display Name" <contact@mail.orbitsaas.cloud>\` (or any verified domain address).
+- OrbitMail preserves your custom display name even if the sending domain is routed through \`contact@mail.orbitsaas.cloud\` (and automatically preserves your original domain in \`Reply-To\` if needed).
+- Brevo-style object format is also supported: \`sender: { name: "Custom Display Name", email: "contact@mail.orbitsaas.cloud" }\`.
+
+Please update our email sending layer in this codebase with the following:
+
+1. Environment Variables (\`.env\`):
+   ORBITMAIL_API_KEY="${key}"
+   ORBITMAIL_URL="${hostUrl}/api/v1/send"
+   ORBITMAIL_FROM="contact@mail.orbitsaas.cloud"
+   ORBITMAIL_DEFAULT_SENDER_NAME="${projectName}"
+
+2. Add a Safe Sender Formatter & Dynamic \`sendEmail\` Helper:
+   \`\`\`typescript
+   function extractEmailAddress(value: string): string {
+     const match = value.trim().match(/<([^>]+)>$/);
+     return (match ? match[1] : value).trim();
+   }
+
+   export function formatCustomSender(senderName?: string, baseFrom = process.env.ORBITMAIL_FROM || "contact@mail.orbitsaas.cloud"): string {
+     const address = extractEmailAddress(baseFrom);
+     const cleanName = (senderName ?? process.env.ORBITMAIL_DEFAULT_SENDER_NAME ?? "${projectName}")
+       .replace(/["\\r\\n]/g, "")
+       .trim();
+     return cleanName ? \`"\${cleanName}" <\${address}>\` : address;
+   }
+
+   // Optional: centralize per-project / per-store / per-category naming conventions
+   export type EmailChannel = "default" | "notification" | "payment" | "auth" | "support";
+
+   export function resolveProjectSenderName(
+     storeOrProjectName: string,
+     channel: EmailChannel = "default",
+     customSenderName?: string,
+   ): string {
+     if (customSenderName?.trim()) return customSenderName.trim();
+     const base = storeOrProjectName.trim();
+     if (channel === "default") return base;
+     return \`\${base}_\${channel}\`; // e.g. storename_notification, storename_payment
+   }
+
+   export async function sendEmail({
+     to,
+     subject,
+     html,
+     senderName,
+     channel = "default",
+     storeName = "${projectSlug}",
+     replyTo,
+   }: {
+     to: string | string[];
+     subject: string;
+     html: string;
+     senderName?: string;
+     channel?: EmailChannel;
+     storeName?: string;
+     replyTo?: string;
+   }) {
+     const displayName = resolveProjectSenderName(storeName, channel, senderName);
+     const from = formatCustomSender(displayName);
+
+     const res = await fetch(process.env.ORBITMAIL_URL || "${hostUrl}/api/v1/send", {
+       method: "POST",
+       headers: {
+         "Authorization": \`Bearer \${process.env.ORBITMAIL_API_KEY}\`,
+         "Content-Type": "application/json",
+       },
+       body: JSON.stringify({
+         from,
+         to: Array.isArray(to) ? to : [to],
+         subject,
+         html,
+         ...(replyTo ? { reply_to: replyTo } : {}),
+       }),
+     });
+
+     if (!res.ok) {
+       const err = await res.text();
+       throw new Error(\`OrbitMail send failed (\${res.status}): \${err}\`);
+     }
+
+     return await res.json();
+   }
+   \`\`\`
+
+3. Wire Call Sites by Context:
+   - Order / general notifications: pass \`channel: "notification"\` (or \`senderName: "\${storeName}_notification"\`)
+   - Invoices / payment receipts: pass \`channel: "payment"\` (or \`senderName: "\${storeName}_payment"\`)
+   - Brand / store-only emails: pass \`senderName: storeName\` (or \`channel: "default"\`)
+   - Multi-tenant apps: pass the active tenant/store name dynamically per request.
+
+4. Rules & Verification:
+   - Never include raw newlines (\`\\r\`, \`\\n\`) or unescaped quotes in \`senderName\`.
+   - Keep the underlying email address on your verified OrbitMail domain (\`contact@mail.orbitsaas.cloud\` or your verified custom domain).
+   - Send two test emails with different custom names (e.g. \`${projectSlug}_notification\` and \`${projectSlug}_payment\`) and confirm the recipient inbox displays each custom name.`;
+
 	const getDeploySnippet = () => {
 		switch (deployTarget) {
 			case "vercel":
@@ -410,7 +497,7 @@ Please configure email delivery in this codebase with the following instructions
 								onClick={() => copyToClipboard(newlyCreatedKey, "key")}
 								className="shrink-0 gap-1.5 text-xs font-semibold"
 							>
-								{copiedKey ? (
+								{copiedTarget === "key" ? (
 									<>
 										<Check className="h-3.5 w-3.5 text-emerald-400" />
 										Copied!
@@ -502,6 +589,19 @@ Please configure email delivery in this codebase with the following instructions
 
 							<button
 								type="button"
+								onClick={() => setActiveTab("custom_sender_prompt")}
+								className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors ${
+									activeTab === "custom_sender_prompt"
+										? "bg-white text-blue-700 shadow-2xs dark:bg-neutral-900 dark:text-blue-400 font-semibold"
+										: "text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
+								}`}
+							>
+								<Sparkles className="h-3.5 w-3.5" />
+								<span>Custom Sender AI Prompt</span>
+							</button>
+
+							<button
+								type="button"
 								onClick={() => setActiveTab("resend_code")}
 								className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors ${
 									activeTab === "resend_code"
@@ -555,7 +655,7 @@ Please configure email delivery in this codebase with the following instructions
 										onClick={() => copyToClipboard(getCodeSnippet(), "code")}
 										className="h-7 gap-1.5 border-neutral-300 bg-white text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
 									>
-										{copiedCode ? (
+										{copiedTarget === "code" ? (
 											<>
 												<Check className="h-3 w-3 text-emerald-500" />
 												<span>Copied Code!</span>
@@ -625,7 +725,7 @@ Please configure email delivery in this codebase with the following instructions
 										onClick={() => copyToClipboard(getDeploySnippet(), "deploy")}
 										className="h-7 gap-1.5 border-neutral-300 bg-white text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
 									>
-										{copiedDeploy ? (
+										{copiedTarget === "deploy" ? (
 											<>
 												<Check className="h-3 w-3 text-emerald-500" />
 												<span>Copied Config!</span>
@@ -657,7 +757,7 @@ Please configure email delivery in this codebase with the following instructions
 										onClick={() => copyToClipboard(envSnippet(activeKeyForGuide), "env")}
 										className="h-7 gap-1.5 border-neutral-300 bg-white text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
 									>
-										{copiedEnv ? (
+										{copiedTarget === "env" ? (
 											<>
 												<Check className="h-3 w-3 text-emerald-500" />
 												<span>Copied .env!</span>
@@ -676,20 +776,35 @@ Please configure email delivery in this codebase with the following instructions
 							</div>
 						)}
 
-						{/* Tab 4: AI Agent Prompt */}
-						{activeTab === "ai_prompt" && (
+						{/* Tab 4 & 5: AI Agent Prompts */}
+						{(activeTab === "ai_prompt" || activeTab === "custom_sender_prompt") && (
 							<div className="space-y-2">
-								<div className="flex items-center justify-between text-xs">
+								<div className="flex items-center justify-between gap-3 text-xs">
 									<p className="text-neutral-600 dark:text-neutral-300">
-										Paste this prompt directly into <strong>Cursor, Claude, Antigravity, or ChatGPT</strong> to have it connect this project:
+										{activeTab === "ai_prompt" ? (
+											<>
+												Paste this prompt directly into <strong>Cursor, Claude, Antigravity, or ChatGPT</strong> to have it connect this project:
+											</>
+										) : (
+											<>
+												Paste this separate prompt into <strong>Cursor, Claude, Antigravity, or ChatGPT</strong> to implement customized per-project / per-event sender names (e.g. <code className="font-mono">storename_notification</code>, <code className="font-mono">storename_payment</code>, or <code className="font-mono">storename</code>):
+											</>
+										)}
 									</p>
 									<Button
 										size="sm"
 										variant="outline"
-										onClick={() => copyToClipboard(aiAgentPrompt(activeKeyForGuide), "prompt")}
-										className="h-7 gap-1.5 border-blue-300 bg-white text-xs font-semibold text-blue-700 hover:bg-blue-50 dark:border-blue-700 dark:bg-neutral-900 dark:text-blue-300"
+										onClick={() =>
+											copyToClipboard(
+												activeTab === "ai_prompt"
+													? aiAgentPrompt(activeKeyForGuide)
+													: customSenderAiPrompt(activeKeyForGuide),
+												activeTab === "ai_prompt" ? "prompt" : "custom_sender",
+											)
+										}
+										className="h-7 shrink-0 gap-1.5 border-blue-300 bg-white text-xs font-semibold text-blue-700 hover:bg-blue-50 dark:border-blue-700 dark:bg-neutral-900 dark:text-blue-300"
 									>
-										{copiedPrompt ? (
+										{(activeTab === "ai_prompt" ? copiedTarget === "prompt" : copiedTarget === "custom_sender") ? (
 											<>
 												<Check className="h-3 w-3 text-emerald-500" />
 												<span>Copied Prompt!</span>
@@ -703,12 +818,16 @@ Please configure email delivery in this codebase with the following instructions
 									</Button>
 								</div>
 								<pre className="max-h-56 overflow-y-auto rounded-xl bg-neutral-950 p-3 font-mono text-[11px] leading-relaxed text-neutral-200">
-									<code>{aiAgentPrompt(activeKeyForGuide)}</code>
+									<code>
+										{activeTab === "ai_prompt"
+											? aiAgentPrompt(activeKeyForGuide)
+											: customSenderAiPrompt(activeKeyForGuide)}
+									</code>
 								</pre>
 							</div>
 						)}
 
-						{/* Tab 5: Resend SDK (Drop-in) */}
+						{/* Tab 6: Resend SDK (Drop-in) */}
 						{activeTab === "resend_code" && (
 							<div className="space-y-2">
 								<div className="flex items-center justify-between text-xs">
@@ -721,7 +840,7 @@ Please configure email delivery in this codebase with the following instructions
 										onClick={() => copyToClipboard(resendSnippet(activeKeyForGuide), "resend")}
 										className="h-7 gap-1.5 border-neutral-300 bg-white text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
 									>
-										{copiedResend ? (
+										{copiedTarget === "resend" ? (
 											<>
 												<Check className="h-3 w-3 text-emerald-500" />
 												<span>Copied Code!</span>
@@ -787,14 +906,30 @@ Please configure email delivery in this codebase with the following instructions
 							Active & Historical Keys ({projectKeys.length})
 						</h4>
 						{!newlyCreatedKey && !viewingGuideKey && (
-							<button
-								type="button"
-								onClick={() => setViewingGuideKey(`om_live_${projectSlug}_...`)}
-								className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400"
-							>
-								<Bot className="h-3 w-3" />
-								<span>View AI Agent Prompt</span>
-							</button>
+							<div className="flex items-center gap-3">
+								<button
+									type="button"
+									onClick={() => {
+										setViewingGuideKey(`om_live_${projectSlug}_...`);
+										setActiveTab("ai_prompt");
+									}}
+									className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400"
+								>
+									<Bot className="h-3 w-3" />
+									<span>View AI Agent Prompt</span>
+								</button>
+								<button
+									type="button"
+									onClick={() => {
+										setViewingGuideKey(`om_live_${projectSlug}_...`);
+										setActiveTab("custom_sender_prompt");
+									}}
+									className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400"
+								>
+									<Sparkles className="h-3 w-3" />
+									<span>Custom Sender AI Prompt</span>
+								</button>
+							</div>
 						)}
 					</div>
 

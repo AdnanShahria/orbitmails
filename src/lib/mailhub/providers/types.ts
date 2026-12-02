@@ -73,6 +73,7 @@ export interface CloudflareCredentials {
 			to: string[];
 			cc?: string[];
 			bcc?: string[];
+			replyTo?: string;
 			subject: string;
 			headers?: Record<string, string>;
 			html?: string;

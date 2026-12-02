@@ -225,9 +225,83 @@ test("3. Dead Letter Queue (DLQ) Critical Alert", async () => {
 	assert.match(sent.html, /Your Aurelia Verification Code/);
 });
 
-test("4. Daily Developer Digest (8:00 AM UTC)", async () => {
+function createMockDigestDb({ projectRows = [], providerRows = [], latencyRows = [] } = {}) {
+	return {
+		prepare(sql) {
+			const normalized = sql.replace(/\s+/g, " ").trim().toLowerCase();
+			return {
+				params: [],
+				bind(...args) {
+					this.params = args;
+					return this;
+				},
+				async first() {
+					return null;
+				},
+				async all() {
+					if (normalized.includes("from email_router_send_logs")) {
+						if (normalized.includes("group by project_id, provider_cred_id, provider")) {
+							return { results: projectRows };
+						}
+						if (normalized.includes("group by provider_cred_id, provider")) {
+							return { results: providerRows };
+						}
+						if (normalized.includes("ordered_latencies")) {
+							return { results: latencyRows };
+						}
+					}
+					return { results: [] };
+				},
+				async run() {
+					return { success: true };
+				},
+			};
+		},
+	};
+}
+
+test("4. Daily Developer Digest (8:00 AM UTC) aggregates real send logs and renders Gmail-safe HTML", async () => {
 	const mockEnv = {
+		APP_URL: "https://mail.orbitsaas.cloud",
 		MAILHUB_ADMIN_EMAIL: "admin@orbitsaas.cloud",
+		DB: createMockDigestDb({
+			projectRows: [
+				{
+					project_id: "proj_aurelia",
+					provider_cred_id: "cred_brevo_main",
+					provider: "brevo",
+					sent_count: 110,
+					failed_count: 0,
+				},
+				{
+					project_id: "proj_lifesolver",
+					provider_cred_id: "cred_ses_backup",
+					provider: "ses",
+					sent_count: 10,
+					failed_count: 1,
+				},
+			],
+			providerRows: [
+				{
+					provider_cred_id: "cred_brevo_main",
+					provider: "brevo",
+					total_requests: 110,
+					success_count: 110,
+					avg_latency: 134,
+				},
+				{
+					provider_cred_id: "cred_ses_backup",
+					provider: "ses",
+					total_requests: 11,
+					success_count: 10,
+					avg_latency: 185,
+				},
+			],
+			latencyRows: [
+				{ provider: "brevo", totalCount: 110, minMs: 80, p50Ms: 120, p90Ms: 160, p95Ms: 175, p99Ms: 210, maxMs: 250, avgMs: 134 },
+				{ provider: "ses", totalCount: 11, minMs: 110, p50Ms: 170, p90Ms: 210, p95Ms: 230, p99Ms: 240, maxMs: 240, avgMs: 185 },
+			],
+		}),
 		EMAIL: {
 			sentMessages: [],
 			async send(msg) {
@@ -239,30 +313,57 @@ test("4. Daily Developer Digest (8:00 AM UTC)", async () => {
 
 	const digestData = await generateDailyDigestData(mockEnv, "2026-11-01");
 	assert.equal(digestData.type, "daily_digest");
-	assert.ok(digestData.totalSent > 0);
-	assert.ok(digestData.deliverySuccessRatePct >= 99);
-	assert.ok(digestData.projects.length >= 4);
-	assert.ok(digestData.providers.length >= 3);
+	assert.equal(digestData.totalSent, 120);
+	assert.equal(digestData.totalFailed, 1);
+	assert.ok(Math.abs(digestData.totalCostUsd - 0.001) < 1e-6, "Cost should be computed from real SES costPerK");
+	assert.ok(digestData.projects.length >= 2);
+	assert.ok(digestData.providers.length >= 2);
 	assert.ok(digestData.recommendations.length > 0);
 
-	// Render templates
-	const rendered = renderDailyDigest(digestData, "https://orbitmails.cloud");
-	assert.match(rendered.subject, /Daily Developer Briefing/);
+	// Render templates and verify Gmail-safe markup (no escaped &bull;, table-based header/metrics)
+	const rendered = renderDailyDigest(digestData, mockEnv.APP_URL);
+	assert.match(rendered.subject, /Daily Developer Briefing: 120 emails sent/);
+	assert.ok(rendered.html.includes("Daily Developer Digest • 2026-11-01"), "Should render literal bullet character");
+	assert.ok(!rendered.html.includes("&amp;bull;") && !rendered.html.includes("&bull;"), "Should not contain literal &bull; entity");
+	assert.match(rendered.html, /<table class="header" role="presentation"/);
+	assert.match(rendered.html, /<table class="metric-row" role="presentation"/);
+	assert.match(rendered.html, /https:\/\/mail\.orbitsaas\.cloud\/admin\/mailhub/);
 	assert.match(rendered.html, /Project Utilization Breakdown/);
-	assert.match(rendered.html, /Provider Reliability & Latency Matrix/);
+	assert.match(rendered.html, /Provider Reliability &amp; Latency Matrix/);
 	assert.match(rendered.text, /PROJECT USAGE SUMMARY/);
 
 	// Test dispatch function
 	const summary = await sendDailyDigest(mockEnv, "2026-11-01");
 	assert.equal(summary.sent, true);
 	assert.equal(summary.recipient, "admin@orbitsaas.cloud");
-	assert.ok(summary.projectsSummarized >= 4);
-	assert.ok(summary.providersSummarized >= 3);
+	assert.equal(summary.totalVolume, 121);
+	assert.ok(summary.projectsSummarized >= 2);
+	assert.ok(summary.providersSummarized >= 2);
 });
 
 test("5. Health Monitoring & Daily Digest Cron Runners", async () => {
 	const mockEnv = {
 		MAILHUB_ADMIN_EMAIL: "admin@orbitsaas.cloud",
+		DB: createMockDigestDb({
+			projectRows: [
+				{
+					project_id: "proj_aurelia",
+					provider_cred_id: "cred_brevo_main",
+					provider: "brevo",
+					sent_count: 25,
+					failed_count: 0,
+				},
+			],
+			providerRows: [
+				{
+					provider_cred_id: "cred_brevo_main",
+					provider: "brevo",
+					total_requests: 25,
+					success_count: 25,
+					avg_latency: 112,
+				},
+			],
+		}),
 		EMAIL: {
 			sentMessages: [],
 			async send(msg) {
@@ -282,7 +383,7 @@ test("5. Health Monitoring & Daily Digest Cron Runners", async () => {
 	// 8:00 AM Daily Digest Job
 	const digestSummary = await runDailyDigestJob(mockEnv, now);
 	assert.equal(digestSummary.sent, true);
-	assert.ok(digestSummary.totalVolume > 0);
+	assert.equal(digestSummary.totalVolume, 25);
 });
 
 test("6. Alert Deduplication & TTL Suppression", async () => {
@@ -303,4 +404,31 @@ test("6. Alert Deduplication & TTL Suppression", async () => {
 
 	await markAlertDispatched(testKey, 3600, mockEnv);
 	assert.equal(await isAlertSuppressed(testKey, mockEnv), true);
+});
+
+test("7. Empty send logs produce zero metrics without fake fallback numbers", async () => {
+	const mockEnv = {
+		MAILHUB_ADMIN_EMAIL: "admin@orbitsaas.cloud",
+		DB: createMockDigestDb(),
+		EMAIL: {
+			sentMessages: [],
+			async send(msg) {
+				this.sentMessages.push(msg);
+				return { messageId: "msg_empty_digest_test" };
+			},
+		},
+	};
+
+	const digestData = await generateDailyDigestData(mockEnv, "2026-12-01");
+	assert.equal(digestData.totalSent, 0);
+	assert.equal(digestData.totalFailed, 0);
+	assert.equal(digestData.totalCostUsd, 0);
+	assert.equal(digestData.deliverySuccessRatePct, 100);
+	assert.equal(digestData.warnings.length, 0);
+	assert.ok(digestData.projects.every((p) => p.sent === 0 && p.failed === 0 && p.costUsd === 0));
+
+	const rendered = renderDailyDigest(digestData, "https://mail.orbitsaas.cloud");
+	assert.match(rendered.subject, /0 emails sent/);
+	assert.ok(!rendered.html.includes("249"), "Must not contain hardcoded fake 249 emails");
+	assert.ok(!rendered.html.includes("$0.0010"), "Must not contain hardcoded fake $0.0010 cost");
 });

@@ -62,6 +62,22 @@ export async function markAlertDispatched(
 	localAlertCache.set(key, Date.now() + ttlSeconds * 1000);
 }
 
+const DEFAULT_MONITORING_APP_URL = "https://mail.orbitsaas.cloud";
+
+/**
+ * Resolves the canonical public application URL for CTA links inside monitoring emails.
+ */
+export function resolveMonitoringAppUrl(env?: CloudflareEnv): string {
+	const envAny = (env ?? {}) as unknown as Record<string, string | undefined>;
+	const raw =
+		envAny.APP_URL?.trim() ||
+		(typeof process !== "undefined" ? process.env?.APP_URL?.trim() : undefined);
+	if (raw) {
+		return raw.replace(/\/+$/, "");
+	}
+	return DEFAULT_MONITORING_APP_URL;
+}
+
 /**
  * Resolves the target administrator email address for health notifications.
  */

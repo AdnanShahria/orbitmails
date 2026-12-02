@@ -3,8 +3,10 @@
  * @module lib/mailhub/monitoring/checker
  */
 
+import { defaultCircuitBreaker } from "../circuit-breaker";
 import { getRealtimeQuotaUsage, getTodayDateBucket } from "../router";
-import { dispatchAlertEmail } from "./alert-sender";
+import { getMailHubState } from "../storage";
+import { dispatchAlertEmail, resolveMonitoringAppUrl } from "./alert-sender";
 import {
 	renderCircuitBreakerAlert,
 	renderDeadLetterAlert,
@@ -72,7 +74,9 @@ export async function checkQuotaThresholds(
 		return [];
 	}
 
-	// 1. Resolve allocations
+	const appUrl = options?.appUrl || resolveMonitoringAppUrl(env);
+
+	// 1. Resolve allocations (DB table first, then live MailHub state)
 	let allocations = options?.allocationsOverride;
 
 	if (!allocations && (env as any).DB) {
@@ -104,14 +108,19 @@ export async function checkQuotaThresholds(
 		}
 	}
 
-	// Fallback fixtures if database is unpopulated or in test mode
 	if (!allocations || allocations.length === 0) {
-		allocations = [
-			{ projectId: "proj_aurelia", projectName: "Aurelia", providerCredId: "cred_brevo_main", providerName: "Brevo Shared", dailySlice: 120 },
-			{ projectId: "proj_lifesolver", projectName: "LifeSolver", providerCredId: "cred_brevo_main", providerName: "Brevo Shared", dailySlice: 80 },
-			{ projectId: "proj_luvio", projectName: "Luvio", providerCredId: "cred_brevo_main", providerName: "Brevo Shared", dailySlice: 60 },
-			{ projectId: "proj_ovijatric", projectName: "Ovijatric", providerCredId: "cred_brevo_main", providerName: "Brevo Shared", dailySlice: 40 },
-		];
+		const state = await getMailHubState(env as any);
+		const projectNames = new Map(state.projects.map((p) => [p.id, p.name]));
+		const providerNames = new Map(state.providers.map((p) => [p.id, p.label || p.provider]));
+		allocations = state.allocations
+			.filter((a) => a.dailySlice > 0)
+			.map((a) => ({
+				projectId: a.projectId,
+				projectName: projectNames.get(a.projectId) || a.projectId.replace(/^proj_/, ""),
+				providerCredId: a.providerId,
+				providerName: providerNames.get(a.providerId) || a.providerId,
+				dailySlice: a.dailySlice,
+			}));
 	}
 
 	// 2. Evaluate usage for each allocation
@@ -157,7 +166,7 @@ export async function checkQuotaThresholds(
 
 			// Dispatch alert with 24-hour suppression dedup
 			const dedupKey = `alert:quota:${alloc.projectId}:${alloc.providerCredId}:${dateBucket}`;
-			const rendered = renderQuotaAlert(alert, options?.appUrl);
+			const rendered = renderQuotaAlert(alert, appUrl);
 
 			await dispatchAlertEmail(env, {
 				dedupKey,
@@ -185,7 +194,9 @@ export async function checkCircuitBreakers(
 		...options?.thresholds,
 	};
 
+	const appUrl = options?.appUrl || resolveMonitoringAppUrl(env);
 	const triggeredAlerts: CircuitBreakerAlert[] = [];
+	const state = options?.providersOverride ? null : await getMailHubState(env as any);
 	let providers = options?.providersOverride;
 
 	// Query known providers from D1 or KV
@@ -212,31 +223,21 @@ export async function checkCircuitBreakers(
 		}
 	}
 
-	// Also inspect Cloudflare KV circuit breaker states
+	// Also inspect live circuit breaker states across configured providers
 	if (!providers) {
-		const knownCreds = ["cred_brevo_main", "cred_resend_main", "cred_ses_backup", "cred_zeptomail_main"];
 		providers = [];
+		const configuredProviders = state?.providers ?? [];
 
-		for (const credId of knownCreds) {
-			const cbKey = `cb:${credId}`;
-			let cbData: any = null;
-			if ((env as any).KV) {
-				try {
-					cbData = await (env as any).KV.get(cbKey, "json");
-				} catch {
-					// KV lookup fallback
-				}
-			}
-
-			if (cbData) {
+		for (const provCfg of configuredProviders) {
+			const cbRecord = await defaultCircuitBreaker.getState(provCfg.id, env as any).catch(() => null);
+			if (cbRecord && (cbRecord.state !== "closed" || cbRecord.consecutiveFailures > 0)) {
 				providers.push({
-					providerCredId: credId,
-					providerName: credId.replace("cred_", "").replace("_main", "").toUpperCase(),
-					circuitState: cbData.state || "closed",
-					consecutiveFailures: Number(cbData.consecutiveFailures || 0),
-					lastError: cbData.lastError,
-					trippedAt: cbData.trippedAt,
-					fallbackProvider: cbData.fallbackProvider,
+					providerCredId: provCfg.id,
+					providerName: provCfg.label || provCfg.provider,
+					circuitState: cbRecord.state,
+					consecutiveFailures: cbRecord.consecutiveFailures,
+					lastError: cbRecord.lastErrorMessage,
+					trippedAt: cbRecord.trippedAt,
 				});
 			}
 		}
@@ -249,6 +250,21 @@ export async function checkCircuitBreakers(
 
 		if (isTripped) {
 			const trippedAt = prov.trippedAt || now.getTime();
+			const derivedAffectedProjects =
+				prov.affectedProjects ??
+				(state
+					? state.projects
+							.filter((p) => p.status === "active" && p.providerOrder.includes(prov.providerCredId))
+							.map((p) => p.name)
+					: []);
+			const derivedFallback =
+				prov.fallbackProvider ??
+				(state
+					? state.providers.find(
+							(p) => p.id !== prov.providerCredId && p.enabled && p.configured,
+						)?.label || undefined
+					: undefined);
+
 			const alert: CircuitBreakerAlert = {
 				type: "circuit_breaker",
 				severity: "critical",
@@ -259,8 +275,8 @@ export async function checkCircuitBreakers(
 				lastError: prov.lastError || "3 consecutive HTTP request timeouts / connection refused",
 				trippedAt,
 				cooldownMinutes: config.circuitBreakerCooldownMinutes,
-				affectedProjects: prov.affectedProjects || ["Aurelia", "LifeSolver", "Luvio"],
-				fallbackProvider: prov.fallbackProvider || "Resend (Secondary Priority)",
+				affectedProjects: derivedAffectedProjects,
+				fallbackProvider: derivedFallback,
 			};
 
 			triggeredAlerts.push(alert);
@@ -268,7 +284,7 @@ export async function checkCircuitBreakers(
 			// Deduplicate so we alert once per isolation cooling period (e.g. 15 min)
 			const periodIndex = Math.floor(trippedAt / (config.circuitBreakerCooldownMinutes * 60 * 1000));
 			const dedupKey = `alert:cb:${prov.providerCredId}:${periodIndex}`;
-			const rendered = renderCircuitBreakerAlert(alert, options?.appUrl);
+			const rendered = renderCircuitBreakerAlert(alert, appUrl);
 
 			await dispatchAlertEmail(env, {
 				dedupKey,
@@ -296,6 +312,7 @@ export async function checkDeadLetterQueue(
 		...options?.thresholds,
 	};
 
+	const appUrl = options?.appUrl || resolveMonitoringAppUrl(env);
 	const triggeredAlerts: DeadLetterAlert[] = [];
 	let dlqItems = options?.dlqOverride;
 
@@ -346,7 +363,7 @@ export async function checkDeadLetterQueue(
 			triggeredAlerts.push(alert);
 
 			const dedupKey = `alert:dlq:${item.dlqId}`;
-			const rendered = renderDeadLetterAlert(alert, options?.appUrl);
+			const rendered = renderDeadLetterAlert(alert, appUrl);
 
 			await dispatchAlertEmail(env, {
 				dedupKey,

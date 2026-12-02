@@ -79,6 +79,20 @@ export class Mailer {
 		}
 
 		if (this.config.kind === "cloudflare") {
+			let headerReplyTo: string | undefined;
+			const cleanHeaders: Record<string, string> = {};
+			for (const [key, value] of Object.entries(headers)) {
+				const lowerKey = key.toLowerCase();
+				if (lowerKey === "reply-to") {
+					if (!headerReplyTo && value) headerReplyTo = value;
+					continue;
+				}
+				if (lowerKey === "from" || lowerKey === "to" || lowerKey === "cc" || lowerKey === "bcc" || lowerKey === "subject") {
+					continue;
+				}
+				cleanHeaders[key] = value;
+			}
+			const replyTo = message.replyTo ? addressString(message.replyTo) : headerReplyTo;
 			const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${this.config.accountId}/email/sending/send`, {
 				method: "POST",
 				headers: { Authorization: `Bearer ${this.config.token}`, "Content-Type": "application/json" },
@@ -87,11 +101,11 @@ export class Mailer {
 					to: message.to,
 					cc: message.cc,
 					bcc: message.bcc,
-					reply_to: message.replyTo ? addressString(message.replyTo) : undefined,
+					reply_to: replyTo,
 					subject: message.subject,
 					text: message.text,
 					html: message.html,
-					headers,
+					headers: cleanHeaders,
 					attachments: (message.attachments ?? []).map((attachment) => ({
 						filename: attachment.filename,
 						type: attachment.type,

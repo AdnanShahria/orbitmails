@@ -261,7 +261,8 @@ test("resolveCanonicalOutboundSender and CloudflareEmailAdapter normalize sender
 	assert.equal(result.success, true);
 	assert.equal(sentPayloads.length, 1);
 	assert.equal(sentPayloads[0].from, '"Fashion Doniya" <contact@mail.orbitsaas.cloud>');
-	assert.equal(sentPayloads[0].headers?.["Reply-To"], "alerts@fashiondoniya.com");
+	assert.equal(sentPayloads[0].replyTo, "alerts@fashiondoniya.com");
+	assert.equal(sentPayloads[0].headers?.["Reply-To"], undefined);
 });
 
 test("sendWithAdapter preserves prototype-based Cloudflare SendEmail bindings across decryptCredentialsRecord", async () => {
@@ -503,6 +504,44 @@ test("CloudflareEmailAdapter reads app_settings.cf_token and preserves active Cl
 		assert.equal(fetchCalls.length, 1);
 		assert.equal(fetchCalls[0].init.headers.Authorization, "Bearer cf_db_tok_123");
 		assert.equal(fetchCalls[0].body.from, '"Orbit" <contact@orbitsaas.cloud>');
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+});
+
+test("CloudflareEmailAdapter strips Reply-To from headers and passes top-level replyTo/reply_to", async () => {
+	const adapter = new mailhub.CloudflareEmailAdapter();
+	const originalFetch = globalThis.fetch;
+	const fetchCalls = [];
+	globalThis.fetch = async (url, init) => {
+		fetchCalls.push({ url: String(url), init, body: JSON.parse(init.body) });
+		return new Response(JSON.stringify({ success: true }), { status: 200 });
+	};
+
+	try {
+		const res = await adapter.send(
+			{},
+			{
+				from: "Aurelia <contact@orbitsaas.cloud>",
+				to: ["nisarfeni2015@gmail.com"],
+				subject: "Aurelia — Tracking Update for 27112026-004",
+				text: "Updated",
+				headers: {
+					"X-MailHub-Project": "ecomm-demo",
+					"Reply-To": "support@aureliabd.shop",
+				},
+			},
+			undefined,
+			{ CF_ACCOUNT_ID: "acct_cf_reply", CF_TOKEN: "cf_tok_reply" },
+		);
+
+		assert.equal(res.success, true);
+		assert.equal(fetchCalls.length, 1);
+		assert.equal(fetchCalls[0].body.from, '"Aurelia" <contact@mail.orbitsaas.cloud>');
+		assert.equal(fetchCalls[0].body.reply_to, "support@aureliabd.shop");
+		assert.equal(fetchCalls[0].body.headers["Reply-To"], undefined);
+		assert.equal(fetchCalls[0].body.headers["reply-to"], undefined);
+		assert.equal(fetchCalls[0].body.headers["X-MailHub-Project"], "ecomm-demo");
 	} finally {
 		globalThis.fetch = originalFetch;
 	}

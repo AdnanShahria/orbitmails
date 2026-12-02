@@ -10,6 +10,43 @@ import type {
 import { getEmailAddress } from "@/lib/email/address";
 import { CANONICAL_OUTBOUND_SENDER, extractDomain, fetchWithTimeout, mintMessageId, resolveCanonicalOutboundSender, toBase64 } from "./utils";
 
+const DISALLOWED_CLOUDFLARE_HEADERS = new Set([
+	"reply-to",
+	"from",
+	"to",
+	"cc",
+	"bcc",
+	"subject",
+]);
+
+function extractCloudflareHeaders(headers?: Record<string, string>): {
+	replyTo?: string;
+	cleanHeaders?: Record<string, string>;
+} {
+	if (!headers) return {};
+
+	let replyTo: string | undefined;
+	const cleanHeaders: Record<string, string> = {};
+
+	for (const [key, value] of Object.entries(headers)) {
+		if (!value) continue;
+		const lowerKey = key.toLowerCase();
+		if (lowerKey === "reply-to") {
+			if (!replyTo) replyTo = value;
+			continue;
+		}
+		if (DISALLOWED_CLOUDFLARE_HEADERS.has(lowerKey)) {
+			continue;
+		}
+		cleanHeaders[key] = value;
+	}
+
+	return {
+		replyTo,
+		cleanHeaders: Object.keys(cleanHeaders).length > 0 ? cleanHeaders : undefined,
+	};
+}
+
 async function sendViaCloudflareRestApi(
 	accountId: string,
 	token: string,
@@ -18,6 +55,7 @@ async function sendViaCloudflareRestApi(
 		to: string[];
 		cc?: string[];
 		bcc?: string[];
+		replyTo?: string;
 		subject: string;
 		headers?: Record<string, string>;
 		html?: string;
@@ -33,7 +71,8 @@ async function sendViaCloudflareRestApi(
 	messageId: string,
 	timeoutMs = 15000,
 ): Promise<{ messageId: string }> {
-	const replyTo = payload.headers?.["Reply-To"] || payload.headers?.["reply-to"];
+	const extracted = extractCloudflareHeaders(payload.headers);
+	const replyTo = payload.replyTo || extracted.replyTo;
 	const response = await fetchWithTimeout(
 		`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/email/sending/send`,
 		{
@@ -51,7 +90,7 @@ async function sendViaCloudflareRestApi(
 				subject: payload.subject,
 				text: payload.text,
 				html: payload.html,
-				headers: { ...(payload.headers ?? {}), "Message-ID": messageId },
+				headers: { ...(extracted.cleanHeaders ?? {}), "Message-ID": messageId },
 				attachments: payload.attachments?.map((attachment) => ({
 					filename: attachment.filename,
 					type: attachment.type,
@@ -139,7 +178,6 @@ export class CloudflareEmailAdapter implements ProviderAdapter<CloudflareCredent
 			}
 		}
 		const canonical = resolveCanonicalOutboundSender(rawFrom, message.headers, canonicalTarget);
-		const normalizedHeaders = Object.keys(canonical.headers).length ? canonical.headers : undefined;
 
 		const startTime = performance.now();
 		const messageId = canonical.headers["Message-ID"] ?? mintMessageId(canonical.from);
@@ -160,17 +198,23 @@ export class CloudflareEmailAdapter implements ProviderAdapter<CloudflareCredent
 				  },
 		);
 
-		const sendPayload = {
-			from: canonical.from,
-			to: message.to,
-			...(message.cc?.length ? { cc: message.cc } : {}),
-			...(message.bcc?.length ? { bcc: message.bcc } : {}),
-			subject: message.subject,
-			headers: normalizedHeaders,
-			html: message.html,
-			text: message.text,
-			attachments,
+		const buildSendPayload = (fromAddress: string, headersMap?: Record<string, string>) => {
+			const { replyTo, cleanHeaders } = extractCloudflareHeaders(headersMap);
+			return {
+				from: fromAddress,
+				to: message.to,
+				...(message.cc?.length ? { cc: message.cc } : {}),
+				...(message.bcc?.length ? { bcc: message.bcc } : {}),
+				...(replyTo ? { replyTo } : {}),
+				subject: message.subject,
+				headers: cleanHeaders,
+				html: message.html,
+				text: message.text,
+				attachments,
+			};
 		};
+
+		const sendPayload = buildSendPayload(canonical.from, canonical.headers);
 
 		try {
 			const response = await dispatch(sendPayload, messageId);
@@ -236,13 +280,7 @@ export class CloudflareEmailAdapter implements ProviderAdapter<CloudflareCredent
 						);
 						const fallbackMsgId = fallbackCanonical.headers["Message-ID"] ?? mintMessageId(fallbackCanonical.from);
 						const retryRes = await dispatch(
-							{
-								...sendPayload,
-								from: fallbackCanonical.from,
-								headers: Object.keys(fallbackCanonical.headers).length
-									? fallbackCanonical.headers
-									: undefined,
-							},
+							buildSendPayload(fallbackCanonical.from, fallbackCanonical.headers),
 							fallbackMsgId,
 						);
 						const latencyMs = Math.round(performance.now() - startTime);

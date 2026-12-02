@@ -24,7 +24,38 @@ function formatCurrency(usd: number): string {
 	return `$${usd.toFixed(usd < 0.01 && usd > 0 ? 4 : 2)}`;
 }
 
-/** Base email HTML wrapper with responsive Apple-style typography and layout */
+function formatUtcHeaderTimestamp(ms?: number): string {
+	const date = typeof ms === "number" && Number.isFinite(ms) ? new Date(ms) : new Date();
+	return `${date.toISOString().replace("T", " ").slice(0, 16)} UTC`;
+}
+
+/**
+ * Renders an email-safe horizontal metric grid using nested tables instead of
+ * CSS Flexbox + gap (which Gmail strips/collapses).
+ */
+function renderMetricGrid(
+	items: Array<{ label: string; valueHtml: string; valueColor?: string }>,
+): string {
+	const colWidthPct = items.length > 0 ? Math.floor((100 - (items.length - 1) * 2) / items.length) : 100;
+	const cells = items
+		.map((item, idx) => {
+			const spacer = idx < items.length - 1 ? `<td width="10" style="width: 10px; font-size: 0; line-height: 0;">&nbsp;</td>` : "";
+			const colorStyle = item.valueColor ? `color: ${item.valueColor};` : "color: #1d1d1f;";
+			return `<td class="metric-box" width="${colWidthPct}%" valign="top" style="width: ${colWidthPct}%; background-color: #f5f5f7; border-radius: 12px; padding: 12px 14px; border: 1px solid #e5e5ea;">
+          <div class="metric-label" style="font-size: 10px; font-weight: 600; text-transform: uppercase; color: #86868b; margin-bottom: 4px; letter-spacing: 0.3px; line-height: 1.3;">${escapeHtml(item.label)}</div>
+          <div class="metric-value" style="font-size: 19px; font-weight: 700; ${colorStyle} letter-spacing: -0.3px; line-height: 1.2;">${item.valueHtml}</div>
+        </td>${spacer}`;
+		})
+		.join("");
+
+	return `<table class="metric-row" role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: separate; margin: 20px 0;">
+      <tr>
+        ${cells}
+      </tr>
+    </table>`;
+}
+
+/** Base email HTML wrapper with Gmail-compatible table layout and Apple-style typography */
 function wrapHtmlLayout({
 	title,
 	badgeText,
@@ -33,7 +64,8 @@ function wrapHtmlLayout({
 	contentHtml,
 	actionUrl,
 	actionText = "Open MailHub Dashboard",
-	appUrl = "https://orbitmails.cloud",
+	appUrl = "https://mail.orbitsaas.cloud",
+	timestamp,
 }: {
 	title: string;
 	badgeText: string;
@@ -43,8 +75,11 @@ function wrapHtmlLayout({
 	actionUrl?: string;
 	actionText?: string;
 	appUrl?: string;
+	timestamp?: number;
 }): string {
-	const ctaUrl = actionUrl || `${appUrl}/admin/mailhub`;
+	const normalizedAppUrl = appUrl.replace(/\/+$/, "");
+	const ctaUrl = actionUrl || `${normalizedAppUrl}/admin/mailhub`;
+	const headerTimestamp = formatUtcHeaderTimestamp(timestamp);
 
 	return `<!DOCTYPE html>
 <html lang="en">
@@ -63,31 +98,8 @@ function wrapHtmlLayout({
     }
     .wrapper {
       max-width: 600px;
-      margin: 32px auto;
-      padding: 0 16px;
-    }
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 20px;
-      padding: 0 4px;
-    }
-    .brand {
-      font-size: 15px;
-      font-weight: 600;
-      letter-spacing: -0.2px;
-      color: #1d1d1f;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .brand-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background-color: #0071e3;
-      display: inline-block;
+      margin: 0 auto;
+      padding: 24px 16px;
     }
     .card {
       background: #ffffff;
@@ -119,35 +131,9 @@ function wrapHtmlLayout({
     }
     .subtitle {
       font-size: 14px;
-      color: #86868b;
-      margin-bottom: 24px;
-      line-height: 1.4;
-    }
-    .metric-row {
-      display: flex;
-      gap: 12px;
-      margin: 20px 0;
-    }
-    .metric-box {
-      flex: 1;
-      background: #f5f5f7;
-      border-radius: 12px;
-      padding: 14px 16px;
-      border: 1px solid #e5e5ea;
-    }
-    .metric-label {
-      font-size: 11px;
-      font-weight: 600;
-      text-transform: uppercase;
-      color: #86868b;
-      margin-bottom: 4px;
-      letter-spacing: 0.3px;
-    }
-    .metric-value {
-      font-size: 20px;
-      font-weight: 700;
-      color: #1d1d1f;
-      letter-spacing: -0.3px;
+      color: #6e6e73;
+      margin-bottom: 20px;
+      line-height: 1.45;
     }
     .progress-bar-container {
       width: 100%;
@@ -155,7 +141,7 @@ function wrapHtmlLayout({
       height: 10px;
       border-radius: 5px;
       overflow: hidden;
-      margin: 16px 0;
+      margin: 12px 0 16px;
     }
     .progress-bar-fill {
       height: 100%;
@@ -164,7 +150,7 @@ function wrapHtmlLayout({
     .data-table {
       width: 100%;
       border-collapse: collapse;
-      margin: 20px 0;
+      margin: 16px 0 20px;
       font-size: 13px;
     }
     .data-table th {
@@ -181,17 +167,20 @@ function wrapHtmlLayout({
       padding: 10px;
       border-bottom: 1px solid #f2f2f7;
       color: #1d1d1f;
+      vertical-align: middle;
     }
     .data-table tr:last-child td {
       border-bottom: none;
     }
     .code-pill {
+      display: inline-block;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 12px;
       background: #f0f0f2;
-      padding: 2px 6px;
+      padding: 2px 7px;
       border-radius: 4px;
       color: #1d1d1f;
+      white-space: nowrap;
     }
     .alert-callout {
       border-radius: 12px;
@@ -211,7 +200,6 @@ function wrapHtmlLayout({
       border-radius: 980px;
       text-align: center;
       margin-top: 16px;
-      transition: background-color 0.15s ease;
     }
     .footer {
       text-align: center;
@@ -226,32 +214,39 @@ function wrapHtmlLayout({
     }
   </style>
 </head>
-<body>
-  <div class="wrapper">
-    <div class="header">
-      <div class="brand">
-        <span class="brand-dot"></span>
-        OrbitMails MailHub Monitor
-      </div>
-      <div style="font-size: 12px; color: #86868b;">
-        ${new Date().toISOString().replace("T", " ").slice(0, 16)} UTC
-      </div>
-    </div>
+<body style="margin: 0; padding: 0; background-color: #f5f5f7; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1d1d1f;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width: 100%; background-color: #f5f5f7;">
+    <tr>
+      <td align="center" style="padding: 24px 16px;">
+        <div class="wrapper" style="max-width: 600px; width: 100%; margin: 0 auto; text-align: left;">
+          <table class="header" role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width: 100%; margin-bottom: 16px;">
+            <tr>
+              <td align="left" valign="middle" style="padding: 0 4px;">
+                <span class="brand-dot" style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background-color: #0071e3; vertical-align: middle; margin-right: 8px;"></span><span class="brand" style="font-size: 15px; font-weight: 600; letter-spacing: -0.2px; color: #1d1d1f; vertical-align: middle;">OrbitMails MailHub Monitor</span>
+              </td>
+              <td align="right" valign="middle" style="padding: 0 4px; font-size: 12px; color: #86868b; white-space: nowrap;">
+                ${escapeHtml(headerTimestamp)}
+              </td>
+            </tr>
+          </table>
 
-    <div class="card">
-      <div class="badge">${escapeHtml(badgeText)}</div>
-      <h1>${escapeHtml(title)}</h1>
-      ${contentHtml}
-      <div style="text-align: left; margin-top: 24px;">
-        <a href="${escapeHtml(ctaUrl)}" class="cta-button" target="_blank">${escapeHtml(actionText)}</a>
-      </div>
-    </div>
+          <div class="card" style="background-color: #ffffff; border-radius: 16px; border: 1px solid #e5e5ea; padding: 28px 28px; margin-bottom: 20px;">
+            <div class="badge" style="display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; padding: 4px 10px; border-radius: 20px; color: ${badgeColor}; background-color: ${badgeBg}; margin-bottom: 14px;">${escapeHtml(badgeText)}</div>
+            <h1 style="margin: 0 0 10px 0; font-size: 22px; font-weight: 700; letter-spacing: -0.4px; line-height: 1.25; color: #1d1d1f;">${escapeHtml(title)}</h1>
+            ${contentHtml}
+            <div style="text-align: left; margin-top: 24px;">
+              <a href="${escapeHtml(ctaUrl)}" class="cta-button" target="_blank" style="display: inline-block; background-color: #0071e3; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 600; padding: 12px 24px; border-radius: 980px; text-align: center;">${escapeHtml(actionText)}</a>
+            </div>
+          </div>
 
-    <div class="footer">
-      <p>This automated health notification was dispatched by OrbitMails MailHub Cron Trigger.</p>
-      <p>Target: <strong>Production Email Routing Core</strong> &bull; <a href="${escapeHtml(ctaUrl)}">Alert Settings</a></p>
-    </div>
-  </div>
+          <div class="footer" style="text-align: center; font-size: 12px; color: #86868b; line-height: 1.5; padding: 0 16px;">
+            <p style="margin: 0 0 6px;">This automated health notification was dispatched by OrbitMails MailHub Cron Trigger.</p>
+            <p style="margin: 0;">Target: <strong>Production Email Routing Core</strong> • <a href="${escapeHtml(ctaUrl)}" style="color: #0071e3; text-decoration: none;">Alert Settings</a></p>
+          </div>
+        </div>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>`;
 }
@@ -259,7 +254,7 @@ function wrapHtmlLayout({
 /** 1. Render Quota Warning Alert (>85% consumed before midday) */
 export function renderQuotaAlert(
 	alert: QuotaThresholdAlert,
-	appUrl = "https://orbitmails.cloud",
+	appUrl = "https://mail.orbitsaas.cloud",
 ): { subject: string; html: string; text: string } {
 	const subject = `⚠️ [MailHub Alert] ${alert.projectName} consumed ${alert.percentage.toFixed(1)}% of ${alert.providerName} quota before noon`;
 
@@ -268,41 +263,47 @@ export function renderQuotaAlert(
 		? `At current burn rate, slice will be completely exhausted in ~<strong>${alert.estimatedDepletionHours.toFixed(1)} hours</strong>.`
 		: "At current burn rate, slice is at risk of midday exhaustion.";
 
+	const metricsHtml = renderMetricGrid([
+		{
+			label: "Consumed Today",
+			valueHtml: `${alert.usedToday} <span style="font-size: 13px; font-weight: normal; color: #86868b;">/ ${alert.dailySlice}</span>`,
+		},
+		{
+			label: "Remaining Slice",
+			valueHtml: `${alert.remaining}`,
+			valueColor: progressColor,
+		},
+		{
+			label: "Quota Used",
+			valueHtml: `${alert.percentage.toFixed(1)}%`,
+			valueColor: progressColor,
+		},
+	]);
+
 	const contentHtml = `
-    <div class="subtitle">
+    <div class="subtitle" style="font-size:14px; color:#86868b; margin-bottom:24px; line-height:1.45;">
       Project <strong>${escapeHtml(alert.projectName)}</strong> has consumed 
       <strong>${alert.percentage.toFixed(1)}%</strong> of its daily quota slice on 
       <strong>${escapeHtml(alert.providerName)}</strong> before midday (${alert.hourUtc}:00 UTC).
     </div>
 
-    <div class="metric-row">
-      <div class="metric-box">
-        <div class="metric-label">Consumed Today</div>
-        <div class="metric-value">${alert.usedToday} <span style="font-size: 13px; font-weight: normal; color: #86868b;">/ ${alert.dailySlice}</span></div>
-      </div>
-      <div class="metric-box">
-        <div class="metric-label">Remaining Slice</div>
-        <div class="metric-value" style="color: ${progressColor};">${alert.remaining}</div>
-      </div>
-      <div class="metric-box">
-        <div class="metric-label">Quota Used</div>
-        <div class="metric-value" style="color: ${progressColor};">${alert.percentage.toFixed(1)}%</div>
-      </div>
-    </div>
+    ${metricsHtml}
 
     <div style="margin: 16px 0;">
-      <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; color: #86868b;">
-        <span>Usage Progress</span>
-        <span>${alert.usedToday} / ${alert.dailySlice} (${alert.percentage.toFixed(1)}%)</span>
-      </div>
-      <div class="progress-bar-container">
-        <div class="progress-bar-fill" style="width: ${Math.min(100, alert.percentage)}%; background-color: ${progressColor};"></div>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%; font-size:12px; margin-bottom:4px; color:#86868b;">
+        <tr>
+          <td align="left">Usage Progress</td>
+          <td align="right">${alert.usedToday} / ${alert.dailySlice} (${alert.percentage.toFixed(1)}%)</td>
+        </tr>
+      </table>
+      <div class="progress-bar-container" style="width:100%; background-color:#e5e5ea; height:10px; border-radius:5px; overflow:hidden; margin:8px 0 16px;">
+        <div class="progress-bar-fill" style="width: ${Math.min(100, alert.percentage)}%; height:10px; border-radius:5px; background-color: ${progressColor};"></div>
       </div>
     </div>
 
-    <div class="alert-callout" style="background-color: #fff9eb; border: 1px solid #ffe8b3; color: #7a4100;">
+    <div class="alert-callout" style="background-color: #fff9eb; border: 1px solid #ffe8b3; color: #7a4100; border-radius:12px; padding:14px 16px; margin:18px 0; font-size:13px; line-height:1.45;">
       <strong>Early Warning:</strong> ${burnRateHoursText} 
-      Once exhausted, MailHub will automatically fail over traffic to secondary providers (e.g. Resend or SES), which may incur extra metered costs or hit subordinate limits.
+      Once exhausted, MailHub will automatically fail over traffic to secondary providers, which may incur extra metered costs or hit subordinate limits.
     </div>
 
     <table class="data-table">
@@ -338,6 +339,7 @@ export function renderQuotaAlert(
 		actionUrl: `${appUrl}/admin/mailhub/allocations?project=${encodeURIComponent(alert.projectId)}`,
 		actionText: "Adjust Project Quota Slices",
 		appUrl,
+		timestamp: alert.detectedAt,
 	});
 
 	const text = `
@@ -360,9 +362,26 @@ ${appUrl}/admin/mailhub/allocations?project=${alert.projectId}
 /** 2. Render Provider Circuit Breaker Alert (3 consecutive failures) */
 export function renderCircuitBreakerAlert(
 	alert: CircuitBreakerAlert,
-	appUrl = "https://orbitmails.cloud",
+	appUrl = "https://mail.orbitsaas.cloud",
 ): { subject: string; html: string; text: string } {
 	const subject = `🚨 [MailHub CRITICAL] Circuit breaker OPEN for ${alert.providerName} (3 consecutive failures)`;
+
+	const metricsHtml = renderMetricGrid([
+		{
+			label: "Circuit State",
+			valueHtml: "OPEN",
+			valueColor: "#ff3b30",
+		},
+		{
+			label: "Consecutive Fails",
+			valueHtml: `${alert.consecutiveFailures} / 3`,
+			valueColor: "#ff3b30",
+		},
+		{
+			label: "Isolation Window",
+			valueHtml: `${alert.cooldownMinutes}m`,
+		},
+	]);
 
 	const contentHtml = `
     <div class="subtitle">
@@ -371,20 +390,7 @@ export function renderCircuitBreakerAlert(
       Traffic has been automatically quarantined for <strong>${alert.cooldownMinutes} minutes</strong>.
     </div>
 
-    <div class="metric-row">
-      <div class="metric-box">
-        <div class="metric-label">Circuit State</div>
-        <div class="metric-value" style="color: #ff3b30;">OPEN</div>
-      </div>
-      <div class="metric-box">
-        <div class="metric-label">Consecutive Fails</div>
-        <div class="metric-value" style="color: #ff3b30;">${alert.consecutiveFailures} / 3</div>
-      </div>
-      <div class="metric-box">
-        <div class="metric-label">Isolation Window</div>
-        <div class="metric-value">${alert.cooldownMinutes}m</div>
-      </div>
-    </div>
+    ${metricsHtml}
 
     <div class="alert-callout" style="background-color: #fff2f2; border: 1px solid #ffd6d6; color: #a8071a;">
       <strong>Root Cause / Last Error:</strong><br/>
@@ -394,7 +400,7 @@ export function renderCircuitBreakerAlert(
     <table class="data-table">
       <tr>
         <th>Affected Element</th>
-        <th>Status & Rerouting Detail</th>
+        <th>Status &amp; Rerouting Detail</th>
       </tr>
       <tr>
         <td>Quarantined Provider</td>
@@ -428,6 +434,7 @@ export function renderCircuitBreakerAlert(
 		actionUrl: `${appUrl}/admin/mailhub/providers?credId=${encodeURIComponent(alert.providerCredId)}`,
 		actionText: "Inspect Provider Health & Logs",
 		appUrl,
+		timestamp: alert.trippedAt,
 	});
 
 	const text = `
@@ -451,7 +458,7 @@ ${appUrl}/admin/mailhub/providers?credId=${alert.providerCredId}
 /** 3. Render Dead Letter Queue Alert (All providers failed) */
 export function renderDeadLetterAlert(
 	alert: DeadLetterAlert,
-	appUrl = "https://orbitmails.cloud",
+	appUrl = "https://mail.orbitsaas.cloud",
 ): { subject: string; html: string; text: string } {
 	const subject = `🔥 [MailHub CRITICAL] Email delivery failed across all providers: pushed to DLQ`;
 
@@ -527,6 +534,7 @@ export function renderDeadLetterAlert(
 		actionUrl: `${appUrl}/admin/mailhub/dlq?id=${encodeURIComponent(alert.dlqId)}`,
 		actionText: "Inspect & Replay Dead Letter",
 		appUrl,
+		timestamp: alert.enqueuedAt,
 	});
 
 	const text = `
@@ -551,14 +559,17 @@ ${appUrl}/admin/mailhub/dlq?id=${alert.dlqId}
 /** 4. Render Daily Developer Digest (8:00 AM summary) */
 export function renderDailyDigest(
 	digest: DailyDigest,
-	appUrl = "https://orbitmails.cloud",
+	appUrl = "https://mail.orbitsaas.cloud",
 ): { subject: string; html: string; text: string } {
 	const subject = `📊 [MailHub Digest] Daily Developer Briefing: ${digest.totalSent.toLocaleString()} emails sent (${digest.deliverySuccessRatePct.toFixed(1)}% success, ${formatCurrency(digest.totalCostUsd)})`;
 
-	const projectsRowsHtml = digest.projects
-		.map((p) => {
-			const utilColor = p.quotaUtilizationPct >= 90 ? "#ff3b30" : p.quotaUtilizationPct >= 75 ? "#ff9500" : "#34c759";
-			return `
+	const projectsRowsHtml = digest.projects.length
+		? digest.projects
+				.map((p) => {
+					const utilColor = p.quotaUtilizationPct >= 90 ? "#ff3b30" : p.quotaUtilizationPct >= 75 ? "#ff9500" : "#34c759";
+					const failLabel = p.failed === 1 ? "1 fail" : `${p.failed} fails`;
+					const sliceText = p.quotaSlice > 0 ? `(${p.quotaUsed}/${p.quotaSlice})` : `(${p.quotaUsed}/&infin;)`;
+					return `
       <tr>
         <td>
           <strong>${escapeHtml(p.name)}</strong><br/>
@@ -566,27 +577,29 @@ export function renderDailyDigest(
         </td>
         <td><strong>${p.sent.toLocaleString()}</strong></td>
         <td>
-          <span style="color: ${p.failed > 0 ? "#ff3b30" : "#34c759"}; font-weight: 600;">
-            ${p.failed > 0 ? `${p.failed} fails` : "0 fails"}
+          <span style="color: ${p.failed > 0 ? "#ff3b30" : "#34c759"}; font-weight: 600; white-space: nowrap;">
+            ${failLabel}
           </span>
         </td>
         <td>
           <span style="color: ${utilColor}; font-weight: 600;">${p.quotaUtilizationPct.toFixed(0)}%</span>
-          <span style="font-size: 11px; color: #86868b;">(${p.quotaUsed}/${p.quotaSlice})</span>
+          <span style="font-size: 11px; color: #86868b; white-space: nowrap;">${sliceText}</span>
         </td>
         <td><span class="code-pill">${escapeHtml(p.primaryProvider)}</span></td>
         <td>${p.failoversTriggered > 0 ? `<span style="color: #ff9500; font-weight: 600;">${p.failoversTriggered}</span>` : "0"}</td>
-        <td>${formatCurrency(p.costUsd)}</td>
+        <td style="white-space: nowrap;">${formatCurrency(p.costUsd)}</td>
       </tr>
     `;
-		})
-		.join("");
+				})
+				.join("")
+		: `<tr><td colspan="7" style="color: #86868b; text-align: center; padding: 16px;">No project activity recorded for ${escapeHtml(digest.date)}.</td></tr>`;
 
-	const providerRowsHtml = digest.providers
-		.map((pv) => {
-			const statusColor = pv.status === "healthy" ? "#34c759" : pv.status === "degraded" ? "#ff9500" : "#ff3b30";
-			const statusLabel = pv.status.toUpperCase().replace("_", " ");
-			return `
+	const providerRowsHtml = digest.providers.length
+		? digest.providers
+				.map((pv) => {
+					const statusColor = pv.status === "healthy" ? "#34c759" : pv.status === "degraded" ? "#ff9500" : "#ff3b30";
+					const statusLabel = pv.status.toUpperCase().replace("_", " ");
+					return `
       <tr>
         <td>
           <strong>${escapeHtml(pv.name)}</strong><br/>
@@ -594,13 +607,14 @@ export function renderDailyDigest(
         </td>
         <td>${pv.totalRequests.toLocaleString()}</td>
         <td><strong>${pv.successRatePct.toFixed(1)}%</strong></td>
-        <td>${pv.avgLatencyMs.toFixed(0)} ms</td>
+        <td style="white-space: nowrap;">${pv.avgLatencyMs.toFixed(0)} ms</td>
         <td>${pv.circuitBreakerTrips > 0 ? `<span style="color: #ff3b30; font-weight: 600;">${pv.circuitBreakerTrips}</span>` : "0"}</td>
-        <td><span style="color: ${statusColor}; font-weight: 700; font-size: 11px;">● ${statusLabel}</span></td>
+        <td style="white-space: nowrap;"><span style="color: ${statusColor}; font-weight: 700; font-size: 11px;">● ${statusLabel}</span></td>
       </tr>
     `;
-		})
-		.join("");
+				})
+				.join("")
+		: `<tr><td colspan="6" style="color: #86868b; text-align: center; padding: 16px;">No provider telemetry recorded for ${escapeHtml(digest.date)}.</td></tr>`;
 
 	const recommendationsHtml = digest.recommendations.length
 		? digest.recommendations.map((r) => `<li style="margin-bottom: 6px;">${escapeHtml(r)}</li>`).join("")
@@ -610,30 +624,39 @@ export function renderDailyDigest(
 		? digest.warnings.map((w) => `<div style="margin-bottom: 4px;">⚠️ ${escapeHtml(w)}</div>`).join("")
 		: "";
 
+	const totalActivity = digest.totalSent + digest.totalFailed;
+	const subtitleHtml =
+		totalActivity > 0
+			? `Yesterday's email performance and infrastructure health across all <strong>${digest.activeProjectsCount} active projects</strong>.`
+			: `No outbound emails were dispatched yesterday across <strong>${digest.activeProjectsCount} configured projects</strong>.`;
+
+	const metricsHtml = renderMetricGrid([
+		{
+			label: "Total Delivered",
+			valueHtml: digest.totalSent.toLocaleString(),
+		},
+		{
+			label: "Success Rate",
+			valueHtml: `${digest.deliverySuccessRatePct.toFixed(1)}%`,
+			valueColor: "#34c759",
+		},
+		{
+			label: "Failed / DLQ",
+			valueHtml: `${digest.totalFailed}`,
+			valueColor: digest.totalFailed > 0 ? "#ff3b30" : "#1d1d1f",
+		},
+		{
+			label: "Total Cost",
+			valueHtml: formatCurrency(digest.totalCostUsd),
+		},
+	]);
+
 	const contentHtml = `
     <div class="subtitle">
-      Yesterday's email performance and infrastructure health across all 
-      <strong>${digest.activeProjectsCount} active projects</strong>.
+      ${subtitleHtml}
     </div>
 
-    <div class="metric-row">
-      <div class="metric-box">
-        <div class="metric-label">Total Delivered</div>
-        <div class="metric-value">${digest.totalSent.toLocaleString()}</div>
-      </div>
-      <div class="metric-box">
-        <div class="metric-label">Success Rate</div>
-        <div class="metric-value" style="color: #34c759;">${digest.deliverySuccessRatePct.toFixed(1)}%</div>
-      </div>
-      <div class="metric-box">
-        <div class="metric-label">Failed / DLQ</div>
-        <div class="metric-value" style="color: ${digest.totalFailed > 0 ? "#ff3b30" : "#1d1d1f"};">${digest.totalFailed}</div>
-      </div>
-      <div class="metric-box">
-        <div class="metric-label">Total Cost</div>
-        <div class="metric-value">${formatCurrency(digest.totalCostUsd)}</div>
-      </div>
-    </div>
+    ${metricsHtml}
 
     ${
 			warningsHtml
@@ -664,7 +687,7 @@ export function renderDailyDigest(
       </table>
     </div>
 
-    <div style="font-size: 14px; font-weight: 700; margin: 24px 0 8px; color: #1d1d1f;">Provider Reliability & Latency Matrix</div>
+    <div style="font-size: 14px; font-weight: 700; margin: 24px 0 8px; color: #1d1d1f;">Provider Reliability &amp; Latency Matrix</div>
     <div style="overflow-x: auto;">
       <table class="data-table">
         <thead>
@@ -692,7 +715,7 @@ export function renderDailyDigest(
   `;
 
 	const html = wrapHtmlLayout({
-		title: `Daily Developer Digest &bull; ${digest.date}`,
+		title: `Daily Developer Digest • ${digest.date}`,
 		badgeText: "24-Hour Developer Digest",
 		badgeColor: "#0071e3",
 		badgeBg: "#e8f2fd",
@@ -700,6 +723,7 @@ export function renderDailyDigest(
 		actionUrl: `${appUrl}/admin/mailhub`,
 		actionText: "Open MailHub Admin Console",
 		appUrl,
+		timestamp: digest.generatedAt,
 	});
 
 	const text = `

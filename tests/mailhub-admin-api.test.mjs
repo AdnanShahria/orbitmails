@@ -163,6 +163,27 @@ test("POST /api/admin/mailhub/test-send validates input and executes dispatch wa
 	assert.ok(data.result.deliveryId, "Expected deliveryId");
 	assert.ok(Array.isArray(data.result.waterfall), "Expected waterfall array");
 	assert.ok(Array.isArray(data.result.attempts), "Expected attempts array");
+
+	// 3. Custom senderName & HTML body are preserved and logged
+	const customHtml = "<h1>Order Paid</h1><p>Receipt #4242</p>";
+	const customReq = new Request("http://localhost:3000/api/admin/mailhub/test-send", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({
+			projectId: "proj_aurelia",
+			recipient: "buyer@orbitmails.internal",
+			subject: "Custom Compose Title",
+			senderName: "aurelia_payment",
+			html: customHtml,
+			routingMode: "auto",
+		}),
+	});
+
+	const customRes = await testSendModule.POST(customReq);
+	assert.equal(customRes.status, 200);
+	const customData = await customRes.json();
+	assert.ok(customData.result, "Expected result object for custom compose test send");
+	assert.equal(customData.result.from, '"aurelia_payment" <contact@mail.orbitsaas.cloud>');
 });
 
 test("POST /api/admin/mailhub/circuit-breaker resets and manages provider states", async () => {

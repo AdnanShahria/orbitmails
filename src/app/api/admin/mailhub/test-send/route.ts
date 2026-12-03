@@ -14,8 +14,37 @@ import {
 	resolveAttemptHttpStatus,
 } from "@/lib/mailhub/diagnostics";
 import { CANONICAL_OUTBOUND_SENDER, resolveCanonicalOutboundSender } from "@/lib/mailhub/providers/utils";
+import { formatEmailAddress } from "@/lib/email/address";
 import type { OutboundProviderMessage } from "@/lib/email/outbound-provider-types";
 import type { RoutingOptions } from "@/lib/mailhub/types";
+
+function escapeHtml(value: string): string {
+	return value
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;")
+		.replace(/'/g, "&#39;");
+}
+
+function htmlToPlainText(html: string): string {
+	return html
+		.replace(/<style[\s\S]*?<\/style>/gi, " ")
+		.replace(/<script[\s\S]*?<\/script>/gi, " ")
+		.replace(/<br\s*\/?>/gi, "\n")
+		.replace(/<\/(p|div|h[1-6]|li|tr)>/gi, "\n")
+		.replace(/<[^>]+>/g, " ")
+		.replace(/&nbsp;/gi, " ")
+		.replace(/&amp;/gi, "&")
+		.replace(/&lt;/gi, "<")
+		.replace(/&gt;/gi, ">")
+		.replace(/&quot;/gi, '"')
+		.replace(/&#39;/gi, "'")
+		.replace(/[ \t]+\n/g, "\n")
+		.replace(/\n{3,}/g, "\n\n")
+		.replace(/[ \t]{2,}/g, " ")
+		.trim();
+}
 
 async function authorize(request: Request, isMutation = false) {
 	const env = getEnv();
@@ -46,7 +75,10 @@ const testSendSchema = z.object({
 	projectId: z.string().min(1),
 	recipient: z.string().email(),
 	subject: z.string().min(1).max(500),
+	senderName: z.string().max(150).optional(),
 	senderAddress: z.string().email().optional(),
+	html: z.string().max(1_000_000).optional(),
+	text: z.string().max(500_000).optional(),
 	routingMode: z.string().optional(),
 });
 
@@ -72,10 +104,13 @@ export async function POST(request: Request) {
 		const projectSlug = project?.slug || data.projectId.replace(/^proj_/, "");
 
 		const requestedSender = data.senderAddress?.trim();
-		const canonicalSender = resolveCanonicalOutboundSender(
-			requestedSender ? `${projectName} <${requestedSender}>` : `${projectName} <${CANONICAL_OUTBOUND_SENDER}>`
+		const effectiveSenderName = data.senderName?.replace(/[\r\n]+/g, " ").trim() || projectName;
+		const formattedFrom = formatEmailAddress(
+			requestedSender || CANONICAL_OUTBOUND_SENDER,
+			effectiveSenderName,
 		);
-		const fromAddress = CANONICAL_OUTBOUND_SENDER;
+		const canonicalSender = resolveCanonicalOutboundSender(formattedFrom);
+		const fromAddress = canonicalSender.from;
 
 		const routingOptions: RoutingOptions = {};
 		if (data.routingMode && data.routingMode !== "auto") {
@@ -87,21 +122,30 @@ export async function POST(request: Request) {
 			}
 		}
 
+		const customHtml = data.html?.trim();
+		const defaultHtml = `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; background: #ffffff;">
+  <h3 style="margin: 0 0 8px 0; color: #111827; font-size: 16px;">${escapeHtml(data.subject)}</h3>
+  <p style="margin: 0 0 12px 0; color: #4b5563; font-size: 13px;">Test dispatch from OrbitMails MailHub engine.</p>
+  <div style="background: #f8fafc; padding: 12px; border-radius: 8px; font-size: 12px; color: #334155;">
+    <strong>Recipient:</strong> ${escapeHtml(data.recipient)}<br/>
+    <strong>Project:</strong> ${escapeHtml(projectName)} (${escapeHtml(projectSlug)})<br/>
+    <strong>From:</strong> ${escapeHtml(fromAddress)}
+  </div>
+</div>`;
+		const finalHtml = customHtml || defaultHtml;
+		const finalText =
+			data.text?.trim() ||
+			(customHtml
+				? htmlToPlainText(customHtml)
+				: `${data.subject}\n\nTest dispatch from OrbitMails MailHub engine.\nRecipient: ${data.recipient}\nProject: ${projectName} (${projectSlug})\nFrom: ${fromAddress}`);
+
 		const outboundMessage: OutboundProviderMessage = {
 			from: canonicalSender.from,
 			to: [data.recipient],
 			subject: data.subject,
 			headers: Object.keys(canonicalSender.headers).length ? canonicalSender.headers : undefined,
-			html: `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; background: #ffffff;">
-  <h3 style="margin: 0 0 8px 0; color: #111827; font-size: 16px;">${data.subject}</h3>
-  <p style="margin: 0 0 12px 0; color: #4b5563; font-size: 13px;">Test dispatch from OrbitMails MailHub engine.</p>
-  <div style="background: #f8fafc; padding: 12px; border-radius: 8px; font-size: 12px; color: #334155;">
-    <strong>Recipient:</strong> ${data.recipient}<br/>
-    <strong>Project:</strong> ${projectName} (${projectSlug})<br/>
-    <strong>From:</strong> ${fromAddress}
-  </div>
-</div>`,
-			text: `${data.subject}\n\nTest dispatch from OrbitMails MailHub engine.\nRecipient: ${data.recipient}\nProject: ${projectName} (${projectSlug})\nFrom: ${fromAddress}`,
+			html: finalHtml,
+			text: finalText,
 		};
 
 		const dispatchStart = Date.now();
@@ -290,6 +334,7 @@ export async function POST(request: Request) {
 					latencyMs,
 					messageId,
 					deliveryId: failoverResult.deliveryId,
+					from: canonicalSender.from,
 					attempts: diagnostics.attempts,
 					waterfall: diagnostics.attempts.map((a) => ({
 						provider: a.provider,
@@ -311,6 +356,7 @@ export async function POST(request: Request) {
 				latencyMs,
 				messageId,
 				deliveryId: failoverResult.deliveryId,
+				from: canonicalSender.from,
 				attempts,
 				waterfall,
 			},

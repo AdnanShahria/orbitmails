@@ -5,7 +5,7 @@
 
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { domains } from "@/db/schema";
+import { domains, users } from "@/db/schema";
 import { authenticateApiKeyValue, hasScope } from "@/lib/api/key-auth";
 import { getEmailAddress } from "@/lib/email/address";
 import { resolveRoutingKey } from "@/lib/router/key-store";
@@ -181,9 +181,10 @@ export async function authorizeDomainForProject(
 	error: string;
 	statusCode: number;
 }> {
-	const email = getEmailAddress(fromAddress);
+	const email = getEmailAddress(fromAddress).trim();
 	const atIndex = email.lastIndexOf("@");
-	if (atIndex === -1) {
+	const hostname = atIndex > 0 ? email.slice(atIndex + 1).toLowerCase() : "";
+	if (atIndex <= 0 || !hostname || !hostname.includes(".")) {
 		return {
 			authorized: false,
 			error: `Invalid sender email address: "${fromAddress}"`,
@@ -191,7 +192,6 @@ export async function authorizeDomainForProject(
 		};
 	}
 
-	const hostname = email.slice(atIndex + 1).toLowerCase();
 	const db = getDb(env);
 
 	// Query domain by hostname
@@ -207,33 +207,53 @@ export async function authorizeDomainForProject(
 		.where(eq(domains.hostname, hostname))
 		.limit(1);
 
-	if (!domain) {
-		if (auth.keyKind === "project") {
-			const [fallbackDomain] = await db
-				.select({
-					id: domains.id,
-					hostname: domains.hostname,
-					userId: domains.userId,
-					status: domains.status,
-					sendingEnabled: domains.sendingEnabled,
-				})
-				.from(domains)
-				.where(eq(domains.status, "active"))
-				.limit(1);
-
-			if (fallbackDomain) {
-				return { authorized: true, domain: fallbackDomain };
-			}
-			return {
-				authorized: true,
-				domain: {
-					id: "dom_project_default",
-					hostname,
-					userId: auth.userId,
-					status: "active",
-				},
-			};
+	const resolveAnyValidDomain = async () => {
+		if (domain) {
+			return { authorized: true as const, domain };
 		}
+		const [fallbackDomain] = await db
+			.select({
+				id: domains.id,
+				hostname: domains.hostname,
+				userId: domains.userId,
+				status: domains.status,
+				sendingEnabled: domains.sendingEnabled,
+			})
+			.from(domains)
+			.where(eq(domains.status, "active"))
+			.limit(1);
+
+		if (fallbackDomain) {
+			return { authorized: true as const, domain: fallbackDomain };
+		}
+		return {
+			authorized: true as const,
+			domain: {
+				id: "dom_project_default",
+				hostname,
+				userId: auth.userId,
+				status: "active",
+			},
+		};
+	};
+
+	// Project routing keys (`om_live_...`, `orb_...`) are authorized to send from any valid domain and mailing name
+	if (auth.keyKind === "project") {
+		return resolveAnyValidDomain();
+	}
+
+	// For legacy API keys: admins can also send from any valid domain; non-admins are scoped to their own/platform domains
+	const [actor] = await db
+		.select({ role: users.role, isPrimaryAdmin: users.isPrimaryAdmin })
+		.from(users)
+		.where(eq(users.id, auth.userId))
+		.limit(1);
+
+	if (actor?.role === "admin" || actor?.isPrimaryAdmin) {
+		return resolveAnyValidDomain();
+	}
+
+	if (!domain) {
 		return {
 			authorized: false,
 			error: `Domain '${hostname}' is not registered in MailHub. Please add and verify '${hostname}' in the MailHub dashboard.`,
@@ -241,7 +261,6 @@ export async function authorizeDomainForProject(
 		};
 	}
 
-	// Check domain status
 	if (domain.status === "error") {
 		return {
 			authorized: false,
@@ -250,16 +269,14 @@ export async function authorizeDomainForProject(
 		};
 	}
 
-	// Check domain ownership / project authorization
-	// If project key: all active domains registered in MailHub are available to the developer's projects,
-	// or specifically matched by userId or project slug.
-	if (auth.keyKind === "project") {
-		// Project routing key is authorized for configured platform domains
-		return { authorized: true, domain };
-	}
+	const [primaryAdmin] = await db
+		.select({ id: users.id })
+		.from(users)
+		.where(eq(users.isPrimaryAdmin, true))
+		.limit(1);
+	const isPlatformDomain = Boolean(primaryAdmin && domain.userId === primaryAdmin.id && domain.status === "active");
 
-	// For legacy keys: verify ownership or admin status
-	if (domain.userId !== auth.userId) {
+	if (domain.userId !== auth.userId && !isPlatformDomain) {
 		return {
 			authorized: false,
 			error: `Domain '${hostname}' is not authorized for this account.`,

@@ -2,16 +2,27 @@ import { formatEmailAddress, getEmailAddress, parseEmailAddressParts } from "@/l
 
 export const CANONICAL_OUTBOUND_SENDER = "contact@mail.orbitsaas.cloud";
 
+export function isNonRoutableInternalAddress(address: string): boolean {
+	const trimmed = address.trim().toLowerCase();
+	if (!trimmed) return true;
+	const atIndex = trimmed.lastIndexOf("@");
+	if (atIndex <= 0) return true;
+	const domain = trimmed.slice(atIndex + 1);
+	if (!domain || !domain.includes(".")) return true;
+	return trimmed.endsWith(".internal") || trimmed.endsWith("@internal");
+}
+
 /**
- * Normalizes any outbound sender for Cloudflare Email Sending (`mail.orbitsaas.cloud`).
- * Addresses already on the canonical domain (e.g. `noreply@mail.orbitsaas.cloud`) are
- * preserved; all other addresses are rewritten to `contact@mail.orbitsaas.cloud` while
- * keeping any display name and preserving a routable original sender in Reply-To.
+ * Resolves an outbound sender address while preserving any routable domain and mailing name.
+ * Non-routable/internal addresses (e.g. `*.internal` or invalid addresses) fall back to
+ * `canonicalAddress`. When `options.forceCanonical` is true, addresses outside the canonical
+ * domain are rewritten to `canonicalAddress` with the original address preserved in `Reply-To`.
  */
 export function resolveCanonicalOutboundSender(
 	from: string,
 	existingHeaders?: Record<string, string>,
 	canonicalAddress: string = CANONICAL_OUTBOUND_SENDER,
+	options?: { forceCanonical?: boolean },
 ): { from: string; originalAddress: string; headers: Record<string, string> } {
 	const raw = String(from || "").trim();
 	const parts = parseEmailAddressParts(raw);
@@ -20,6 +31,22 @@ export function resolveCanonicalOutboundSender(
 	const headers: Record<string, string> = { ...(existingHeaders ?? {}) };
 	const canonicalDomain = extractDomain(canonicalAddress);
 	const originalDomain = extractDomain(originalAddress);
+	const isRoutable = !isNonRoutableInternalAddress(originalAddress);
+
+	if (!options?.forceCanonical) {
+		if (originalAddress && isRoutable) {
+			return {
+				from: formatEmailAddress(originalAddress, displayName),
+				originalAddress,
+				headers,
+			};
+		}
+		return {
+			from: formatEmailAddress(canonicalAddress, displayName),
+			originalAddress,
+			headers,
+		};
+	}
 
 	if (originalAddress && canonicalDomain && originalDomain === canonicalDomain) {
 		return {
@@ -31,9 +58,8 @@ export function resolveCanonicalOutboundSender(
 
 	if (
 		originalAddress &&
+		isRoutable &&
 		originalAddress !== canonicalAddress.toLowerCase() &&
-		!originalAddress.endsWith(".internal") &&
-		!originalAddress.endsWith("@internal") &&
 		!headers["Reply-To"] &&
 		!headers["reply-to"]
 	) {
@@ -45,6 +71,14 @@ export function resolveCanonicalOutboundSender(
 		originalAddress,
 		headers,
 	};
+}
+
+export function resolveOutboundSender(
+	from: string,
+	existingHeaders?: Record<string, string>,
+	fallbackAddress: string = CANONICAL_OUTBOUND_SENDER,
+): { from: string; originalAddress: string; headers: Record<string, string> } {
+	return resolveCanonicalOutboundSender(from, existingHeaders, fallbackAddress, { forceCanonical: false });
 }
 
 export function toBase64(buffer: ArrayBuffer): string {

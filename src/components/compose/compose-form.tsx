@@ -12,7 +12,8 @@ import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
 import { authFetch } from "@/lib/auth/client";
-import { formatEmailAddress, getEmailAddress } from "@/lib/email/address";
+import { formatEmailAddress, getEmailAddress, parseEmailAddressParts } from "@/lib/email/address";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { clearMessageDetailCache } from "@/lib/messages/detail-cache";
 import { useCompose } from "@/components/compose/compose-context";
 import { cn } from "@/lib/utils";
@@ -56,6 +57,8 @@ export function ComposeForm({
 }) {
 	const { t } = useLanguage();
 	const router = useRouter();
+	const currentUser = useCurrentUser();
+	const isAdmin = currentUser?.role === "admin" || Boolean(currentUser?.isPrimaryAdmin);
 	const { showNotice, openDraftComposer, isCurrentNotice } = useCompose();
 	const { selectedMailbox, setSelectedMailbox, mailboxes } = useSelectedMailbox();
 	const [draftId, setDraftId] = useState<string | null>(null);
@@ -87,7 +90,12 @@ export function ComposeForm({
 	const [followUpDays, setFollowUpDays] = useState<number | null>(null);
 	const [loadedDraftMailboxId, setLoadedDraftMailboxId] = useState<string | null>(null);
 	const [loadedDraftFrom, setLoadedDraftFrom] = useState<string | null>(null);
+	const [loadedDraftFromRaw, setLoadedDraftFromRaw] = useState<string | null>(null);
 	const [selectedFrom, setSelectedFrom] = useState("");
+	const [useCustomSender, setUseCustomSender] = useState(false);
+	const [customFromEmail, setCustomFromEmail] = useState("");
+	const [customFromName, setCustomFromName] = useState("");
+	const [availableDomains, setAvailableDomains] = useState<string[]>([]);
 	const formRef = useRef<HTMLFormElement>(null);
 	useSheetViewport(formRef, mode === "popup");
 	const isPhone = useIsMobile();
@@ -146,6 +154,25 @@ export function ComposeForm({
 		return () => { active = false; };
 	}, []);
 
+	useEffect(() => {
+		if (!isAdmin) return;
+		let active = true;
+		void authFetch("/api/domains", { cache: "no-store" })
+			.then(async (response) => {
+				if (!response.ok) return null;
+				return (await response.json()) as { domains?: Array<{ hostname?: string }> };
+			})
+			.then((data) => {
+				if (!active || !data?.domains?.length) return;
+				const hostnames = Array.from(
+					new Set(data.domains.map((d) => String(d.hostname || "").trim().toLowerCase()).filter(Boolean)),
+				);
+				setAvailableDomains(hostnames);
+			})
+			.catch(() => {});
+		return () => { active = false; };
+	}, [isAdmin]);
+
 	const senderAddresses = useMemo(() => {
 		if (!selectedMailbox) return [];
 		return selectedMailbox.senderAddresses?.length
@@ -161,9 +188,20 @@ export function ComposeForm({
 		}),
 		[mailboxes],
 	);
-	const fromAddr = selectedMailbox && selectedFrom
-		? formatEmailAddress(selectedFrom, selectedMailbox.displayName)
-		: "";
+	const customFromSuggestions = useMemo(() => {
+		const localPart = (customFromEmail.includes("@")
+			? customFromEmail.slice(0, customFromEmail.lastIndexOf("@"))
+			: customFromEmail
+		).trim() || selectedMailbox?.localPart || "contact";
+		return availableDomains.map((dom) => `${localPart}@${dom}`);
+	}, [availableDomains, customFromEmail, selectedMailbox?.localPart]);
+	const fromAddr = useCustomSender && isAdmin
+		? customFromEmail.trim()
+			? formatEmailAddress(customFromEmail.trim(), customFromName.trim() || selectedMailbox?.displayName)
+			: ""
+		: selectedMailbox && selectedFrom
+			? formatEmailAddress(selectedFrom, selectedMailbox.displayName)
+			: "";
 
 	useEffect(() => {
 		if (!senderAddresses.length) {
@@ -215,6 +253,7 @@ export function ComposeForm({
 				setStoredAttachments(draft.attachments?.filter((item) => item.disposition === "attachment") ?? []);
 				setLoadedDraftMailboxId(draft.mailboxId);
 				setLoadedDraftFrom(getEmailAddress(draft.fromAddr).toLowerCase());
+				setLoadedDraftFromRaw(draft.fromAddr);
 			})
 			.catch((err) => {
 				if (cancelled) return;
@@ -239,9 +278,18 @@ export function ComposeForm({
 	}, [loadedDraftMailboxId, mailboxes, selectedMailbox?.id, setSelectedMailbox]);
 
 	useEffect(() => {
-		if (!loadedDraftFrom || !senderAddresses.includes(loadedDraftFrom)) return;
-		setSelectedFrom(loadedDraftFrom);
-	}, [loadedDraftFrom, senderAddresses]);
+		if (!loadedDraftFrom) return;
+		if (senderAddresses.includes(loadedDraftFrom)) {
+			setSelectedFrom(loadedDraftFrom);
+			return;
+		}
+		if (isAdmin && loadedDraftFrom.includes("@")) {
+			const parsed = loadedDraftFromRaw ? parseEmailAddressParts(loadedDraftFromRaw) : null;
+			setUseCustomSender(true);
+			setCustomFromEmail(loadedDraftFrom);
+			if (parsed?.name) setCustomFromName(parsed.name);
+		}
+	}, [isAdmin, loadedDraftFrom, loadedDraftFromRaw, senderAddresses]);
 
 	useEffect(() => {
 		if (loadingDraft) return;
@@ -826,23 +874,71 @@ export function ComposeForm({
 					)}
 				</div>
 				<div className={cn("flex min-h-0 flex-1 flex-col", minimized && "hidden")}>
-				<div className="border-b border-neutral-100 px-4 py-1 flex flex-row items-center">
+				<div className="border-b border-neutral-100 px-4 py-1 flex flex-row items-center gap-2">
 					<Label htmlFor={`${mode}-from`} className="text-sm text-neutral-500">{t("compose.from")}</Label>
-					<Select
-						id={`${mode}-from`}
-						value={selectedMailbox && selectedFrom ? `${selectedMailbox.id}|${selectedFrom}` : ""}
-						onChange={(event) => selectSender(event.target.value)}
-						// placeholder="Select a mailbox first"
-						required
-						disabled={loadingDraft || senderOptions.length === 0}
-						className="h-8 px-0 py-1 text-sm shadow-none focus-visible:ring-0"
-						containerClassName="border-0 flex-1"
-					>
-						{senderOptions.length === 0 && <option value="">{t("compose.selectMailboxFirst")}</option>}
-						{senderOptions.map(({ mailbox, address }) => (
-							<option key={`${mailbox.id}|${address}`} value={`${mailbox.id}|${address}`}>{address}</option>
-						))}
-					</Select>
+					{useCustomSender && isAdmin ? (
+						<div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+							<Input
+								id={`${mode}-from`}
+								type="email"
+								list={`${mode}-from-domains`}
+								value={customFromEmail}
+								onChange={(event) => setCustomFromEmail(event.target.value)}
+								placeholder="mailingname@yourdomain.com"
+								required
+								disabled={loadingDraft}
+								className="h-8 min-w-[180px] flex-1 border-0 px-0 py-1 text-sm shadow-none focus-visible:ring-0"
+							/>
+							<datalist id={`${mode}-from-domains`}>
+								{customFromSuggestions.map((addr) => (
+									<option key={addr} value={addr} />
+								))}
+							</datalist>
+							<Input
+								type="text"
+								aria-label="Custom sender display name"
+								value={customFromName}
+								onChange={(event) => setCustomFromName(event.target.value)}
+								placeholder="Display name (optional)"
+								disabled={loadingDraft}
+								className="h-8 w-40 border-0 border-l border-neutral-200 pl-2 pr-0 py-1 text-xs shadow-none focus-visible:ring-0"
+							/>
+						</div>
+					) : (
+						<Select
+							id={`${mode}-from`}
+							value={selectedMailbox && selectedFrom ? `${selectedMailbox.id}|${selectedFrom}` : ""}
+							onChange={(event) => selectSender(event.target.value)}
+							// placeholder="Select a mailbox first"
+							required
+							disabled={loadingDraft || senderOptions.length === 0}
+							className="h-8 px-0 py-1 text-sm shadow-none focus-visible:ring-0"
+							containerClassName="border-0 flex-1"
+						>
+							{senderOptions.length === 0 && <option value="">{t("compose.selectMailboxFirst")}</option>}
+							{senderOptions.map(({ mailbox, address }) => (
+								<option key={`${mailbox.id}|${address}`} value={`${mailbox.id}|${address}`}>{address}</option>
+							))}
+						</Select>
+					)}
+					{isAdmin && (
+						<button
+							type="button"
+							onClick={() => {
+								setUseCustomSender((prev) => {
+									const next = !prev;
+									if (next && !customFromEmail) {
+										setCustomFromEmail(selectedFrom || senderAddresses[0] || "");
+										setCustomFromName(selectedMailbox?.displayName || "");
+									}
+									return next;
+								});
+							}}
+							className="shrink-0 rounded-md border border-neutral-200 px-2 py-0.5 text-[11px] font-medium text-neutral-600 hover:border-blue-300 hover:text-blue-700"
+						>
+							{useCustomSender ? "Mailbox" : "Custom"}
+						</button>
+					)}
 				</div>
 				<RecipientInput
 					id={`${mode}-to`}

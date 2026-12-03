@@ -218,20 +218,29 @@ test("SesAdapter error classification", () => {
 	assert.equal(rejectParsed.suggestedAction, "REJECT_NO_FAILOVER");
 });
 
-test("resolveCanonicalOutboundSender and CloudflareEmailAdapter normalize senders to mail.orbitsaas.cloud", async () => {
-	const customSender = mailhub.resolveCanonicalOutboundSender(
+test("resolveOutboundSender and CloudflareEmailAdapter preserve custom domains and mailing names while falling back on internal addresses", async () => {
+	const customSender = mailhub.resolveOutboundSender(
 		"Fashion Doniya <notifications@fashion-doniya.com>",
 	);
-	assert.equal(customSender.from, '"Fashion Doniya" <contact@mail.orbitsaas.cloud>');
-	assert.equal(customSender.headers["Reply-To"], "notifications@fashion-doniya.com");
+	assert.equal(customSender.from, '"Fashion Doniya" <notifications@fashion-doniya.com>');
+	assert.equal(customSender.headers["Reply-To"], undefined);
 
-	const subdomainSender = mailhub.resolveCanonicalOutboundSender(
+	const forcedCanonical = mailhub.resolveCanonicalOutboundSender(
+		"Fashion Doniya <notifications@fashion-doniya.com>",
+		undefined,
+		undefined,
+		{ forceCanonical: true },
+	);
+	assert.equal(forcedCanonical.from, '"Fashion Doniya" <contact@mail.orbitsaas.cloud>');
+	assert.equal(forcedCanonical.headers["Reply-To"], "notifications@fashion-doniya.com");
+
+	const subdomainSender = mailhub.resolveOutboundSender(
 		"Alerts <alerts@mail.orbitsaas.cloud>",
 	);
 	assert.equal(subdomainSender.from, '"Alerts" <alerts@mail.orbitsaas.cloud>');
 	assert.equal(subdomainSender.headers["Reply-To"], undefined);
 
-	const internalSender = mailhub.resolveCanonicalOutboundSender(
+	const internalSender = mailhub.resolveOutboundSender(
 		"notifications@fashion-doniya.internal",
 	);
 	assert.equal(internalSender.from, "contact@mail.orbitsaas.cloud");
@@ -252,7 +261,7 @@ test("resolveCanonicalOutboundSender and CloudflareEmailAdapter normalize sender
 			EMAIL: {
 				send: async (payload) => {
 					sentPayloads.push(payload);
-					return { messageId: "<cf-test@mail.orbitsaas.cloud>" };
+					return { messageId: "<cf-test@fashiondoniya.com>" };
 				},
 			},
 		},
@@ -260,8 +269,8 @@ test("resolveCanonicalOutboundSender and CloudflareEmailAdapter normalize sender
 
 	assert.equal(result.success, true);
 	assert.equal(sentPayloads.length, 1);
-	assert.equal(sentPayloads[0].from, '"Fashion Doniya" <contact@mail.orbitsaas.cloud>');
-	assert.equal(sentPayloads[0].replyTo, "alerts@fashiondoniya.com");
+	assert.equal(sentPayloads[0].from, '"Fashion Doniya" <alerts@fashiondoniya.com>');
+	assert.equal(sentPayloads[0].replyTo, undefined);
 	assert.equal(sentPayloads[0].headers?.["Reply-To"], undefined);
 });
 
@@ -537,7 +546,7 @@ test("CloudflareEmailAdapter strips Reply-To from headers and passes top-level r
 
 		assert.equal(res.success, true);
 		assert.equal(fetchCalls.length, 1);
-		assert.equal(fetchCalls[0].body.from, '"Aurelia" <contact@mail.orbitsaas.cloud>');
+		assert.equal(fetchCalls[0].body.from, '"Aurelia" <contact@orbitsaas.cloud>');
 		assert.equal(fetchCalls[0].body.reply_to, "support@aureliabd.shop");
 		assert.equal(fetchCalls[0].body.headers["Reply-To"], undefined);
 		assert.equal(fetchCalls[0].body.headers["reply-to"], undefined);

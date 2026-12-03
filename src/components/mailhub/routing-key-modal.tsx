@@ -27,6 +27,7 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
+import { authFetch } from "@/lib/auth/client";
 
 export interface KeyItem {
 	id: string;
@@ -70,6 +71,8 @@ export function RoutingKeyModal({
 	const [activeTab, setActiveTab] = useState<"native_code" | "deploy" | "env_file" | "ai_prompt" | "custom_sender_prompt" | "resend_code">("native_code");
 	const [codeLang, setCodeLang] = useState<"typescript" | "python" | "curl">("typescript");
 	const [deployTarget, setDeployTarget] = useState<"vercel" | "cloudflare" | "docker" | "github">("vercel");
+	const [availableDomains, setAvailableDomains] = useState<string[]>(["mail.orbitsaas.cloud"]);
+	const [senderFrom, setSenderFrom] = useState("noreply@mail.orbitsaas.cloud");
 
 	const [copiedTarget, setCopiedTarget] = useState<"key" | "prompt" | "custom_sender" | "code" | "deploy" | "env" | "resend" | null>(null);
 
@@ -78,6 +81,36 @@ export function RoutingKeyModal({
 			setNewlyCreatedKey(initialKey);
 		}
 	}, [initialKey]);
+
+	React.useEffect(() => {
+		if (!isOpen) return;
+		let active = true;
+		void authFetch("/api/domains", { cache: "no-store" })
+			.then(async (res) => {
+				if (!res.ok) return null;
+				return (await res.json()) as { domains?: Array<{ hostname?: string }> };
+			})
+			.then((data) => {
+				if (!active || !data?.domains?.length) return;
+				const hostnames = Array.from(
+					new Set(
+						data.domains
+							.map((d) => String(d.hostname || "").trim().toLowerCase())
+							.filter(Boolean),
+					),
+				);
+				if (hostnames.length > 0) {
+					setAvailableDomains(hostnames);
+					setSenderFrom((current) =>
+						current === "noreply@mail.orbitsaas.cloud" ? `noreply@${hostnames[0]}` : current,
+					);
+				}
+			})
+			.catch(() => {});
+		return () => {
+			active = false;
+		};
+	}, [isOpen]);
 
 	const projectKeys = (keys || []).filter((k) => k?.projectId === projectId);
 
@@ -117,17 +150,24 @@ export function RoutingKeyModal({
 	};
 
 	const activeKeyForGuide = newlyCreatedKey || viewingGuideKey || `om_live_${projectSlug}_...`;
+	const effectiveSenderFrom = senderFrom.trim() || `noreply@${availableDomains[0] || "mail.orbitsaas.cloud"}`;
+	const currentSenderLocalPart = effectiveSenderFrom.includes("@")
+		? effectiveSenderFrom.slice(0, effectiveSenderFrom.lastIndexOf("@")) || "noreply"
+		: "noreply";
 
 	const nativeTsSnippet = (key: string) => `// OrbitMail Native Client (Next.js App Router / Node.js / Edge)
 // Works in Server Actions, Route Handlers, and Background Workers
+// Supports any configured domain and any mailing name (e.g. orders@, billing@, notifications@)
 export async function sendEmail({
   to,
   subject,
   html,
+  from = process.env.ORBITMAIL_FROM || "${effectiveSenderFrom}",
 }: {
   to: string | string[];
   subject: string;
   html: string;
+  from?: string;
 }) {
   const res = await fetch(process.env.ORBITMAIL_URL || "${hostUrl}/api/v1/send", {
     method: "POST",
@@ -136,7 +176,7 @@ export async function sendEmail({
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      from: process.env.ORBITMAIL_FROM || "contact@mail.orbitsaas.cloud",
+      from,
       to: Array.isArray(to) ? to : [to],
       subject,
       html,
@@ -155,10 +195,11 @@ export async function sendEmail({
 import requests
 
 # OrbitMail Native Python Client (FastAPI / Django / Flask / Background scripts)
-def send_email(to, subject, html):
+# Supports any configured domain and any mailing name
+def send_email(to, subject, html, from_addr=None):
     url = os.getenv("ORBITMAIL_URL", "${hostUrl}/api/v1/send")
     api_key = os.environ["ORBITMAIL_API_KEY"]
-    from_addr = os.getenv("ORBITMAIL_FROM", "contact@mail.orbitsaas.cloud")
+    sender = from_addr or os.getenv("ORBITMAIL_FROM", "${effectiveSenderFrom}")
 
     response = requests.post(
         url,
@@ -167,7 +208,7 @@ def send_email(to, subject, html):
             "Content-Type": "application/json",
         },
         json={
-            "from": from_addr,
+            "from": sender,
             "to": [to] if isinstance(to, str) else to,
             "subject": subject,
             "html": html,
@@ -180,7 +221,7 @@ def send_email(to, subject, html):
   -H "Authorization: Bearer ${key}" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "from": "contact@mail.orbitsaas.cloud",
+    "from": "${projectName} <${effectiveSenderFrom}>",
     "to": ["user@example.com"],
     "subject": "Testing OrbitMail API",
     "html": "<p>Hello from OrbitMail!</p>"
@@ -188,7 +229,7 @@ def send_email(to, subject, html):
 
 	const envSnippet = (key: string) => `ORBITMAIL_API_KEY="${key}"
 ORBITMAIL_URL="${hostUrl}/api/v1/send"
-ORBITMAIL_FROM="contact@mail.orbitsaas.cloud"`;
+ORBITMAIL_FROM="${effectiveSenderFrom}"`;
 
 	const vercelSnippet = (key: string) => `# Option 1: Vercel CLI (Run in your terminal)
 vercel env add ORBITMAIL_API_KEY production
@@ -198,13 +239,13 @@ vercel env add ORBITMAIL_URL production
 # When prompted, paste: ${hostUrl}/api/v1/send
 
 vercel env add ORBITMAIL_FROM production
-# When prompted, paste: contact@mail.orbitsaas.cloud
+# When prompted, paste: ${effectiveSenderFrom}
 
 # Option 2: Vercel Web Dashboard
 # Go to: Project -> Settings -> Environment Variables
 # Add: ORBITMAIL_API_KEY  = ${key}
 # Add: ORBITMAIL_URL      = ${hostUrl}/api/v1/send
-# Add: ORBITMAIL_FROM     = contact@mail.orbitsaas.cloud
+# Add: ORBITMAIL_FROM     = ${effectiveSenderFrom}
 
 # Compatible with Vercel Serverless Functions, Server Components, Server Actions & Edge Middleware!`;
 
@@ -219,7 +260,7 @@ npx wrangler secret put ORBITMAIL_URL
 # Workers & Pages -> Your Project -> Settings -> Variables and Secrets
 # Add Secret: ORBITMAIL_API_KEY = ${key}
 # Add Variable: ORBITMAIL_URL = ${hostUrl}/api/v1/send
-# Add Variable: ORBITMAIL_FROM = contact@mail.orbitsaas.cloud
+# Add Variable: ORBITMAIL_FROM = ${effectiveSenderFrom}
 
 # In Worker code:
 # await fetch(env.ORBITMAIL_URL, {
@@ -234,12 +275,12 @@ services:
     environment:
       - ORBITMAIL_API_KEY=${key}
       - ORBITMAIL_URL=${hostUrl}/api/v1/send
-      - ORBITMAIL_FROM=contact@mail.orbitsaas.cloud
+      - ORBITMAIL_FROM=${effectiveSenderFrom}
 
 # Option 2: Linux VPS / systemd / PM2 (/etc/environment or ecosystem.config.js)
 export ORBITMAIL_API_KEY="${key}"
 export ORBITMAIL_URL="${hostUrl}/api/v1/send"
-export ORBITMAIL_FROM="contact@mail.orbitsaas.cloud"`;
+export ORBITMAIL_FROM="${effectiveSenderFrom}"`;
 
 	const githubSnippet = (key: string) => `# In your repo: Settings -> Secrets and variables -> Actions
 # Secret: ORBITMAIL_API_KEY = ${key}
@@ -257,7 +298,7 @@ jobs:
         env:
           ORBITMAIL_API_KEY: \${{ secrets.ORBITMAIL_API_KEY }}
           ORBITMAIL_URL: \${{ secrets.ORBITMAIL_URL }}
-          ORBITMAIL_FROM: "contact@mail.orbitsaas.cloud"
+          ORBITMAIL_FROM: "${effectiveSenderFrom}"
         run: npm run deploy`;
 
 	const resendSnippet = (key: string) => `import { Resend } from "resend";
@@ -268,7 +309,7 @@ const resend = new Resend(process.env.ORBITMAIL_API_KEY, {
 });
 
 await resend.emails.send({
-  from: "contact@mail.orbitsaas.cloud",
+  from: "${projectName} <${effectiveSenderFrom}>",
   to: "user@example.com",
   subject: "Welcome to ${projectName}!",
   html: "<p>Your email delivered through OrbitMail.</p>",
@@ -276,6 +317,7 @@ await resend.emails.send({
 
 	const aiAgentPrompt = (key: string) => `### TASK: Connect Email Delivery to OrbitMail
 We are using OrbitMail (hosted at ${hostUrl}) as our centralized email infrastructure.
+OrbitMail supports sending from every enabled domain and every mailing name (any local-part like \`orders@\`, \`billing@\`, \`notifications@\`, \`support@\` and any display name) without forcing \`contact@mail.orbitsaas.cloud\`.
 
 Please configure email delivery in this codebase with the following instructions:
 
@@ -283,7 +325,7 @@ Please configure email delivery in this codebase with the following instructions
    Add these to \`.env\` and your deployment platform (Vercel, Cloudflare, Docker, or VPS):
    ORBITMAIL_API_KEY="${key}"
    ORBITMAIL_URL="${hostUrl}/api/v1/send"
-   ORBITMAIL_FROM="contact@mail.orbitsaas.cloud"
+   ORBITMAIL_FROM="${effectiveSenderFrom}"
 
 2. Integration Strategy (Zero external SDK required - Native Fetch):
    \`\`\`typescript
@@ -291,10 +333,12 @@ Please configure email delivery in this codebase with the following instructions
      to,
      subject,
      html,
+     from = process.env.ORBITMAIL_FROM || "${effectiveSenderFrom}",
    }: {
      to: string | string[];
      subject: string;
      html: string;
+     from?: string;
    }) {
      const res = await fetch(process.env.ORBITMAIL_URL || "${hostUrl}/api/v1/send", {
        method: "POST",
@@ -303,7 +347,7 @@ Please configure email delivery in this codebase with the following instructions
          "Content-Type": "application/json",
        },
        body: JSON.stringify({
-         from: process.env.ORBITMAIL_FROM || "contact@mail.orbitsaas.cloud",
+         from,
          to: Array.isArray(to) ? to : [to],
          subject,
          html,
@@ -322,24 +366,24 @@ Please configure email delivery in this codebase with the following instructions
 3. Verification:
    Send a test email to verify delivery. Expect HTTP 200 with message \`id\`.`;
 
-	const customSenderAiPrompt = (key: string) => `### TASK: Implement Custom Dynamic Sender Display Names with OrbitMail
+	const customSenderAiPrompt = (key: string) => `### TASK: Implement Custom Dynamic Sender Names & Domains with OrbitMail
 We are using OrbitMail (${hostUrl}/api/v1/send) for project "${projectName}" (\`${projectSlug}\`) with API key \`${key}\`.
 
-Goal: When recipients receive emails (in Gmail, Outlook, Apple Mail, etc.), show a customized sender display name per project, store, or email category — for example:
-- Store / project only: \`"${projectName}"\` or \`"storename"\`
-- Category-specific: \`"storename_notification"\`, \`"storename_payment"\`, \`"storename_alerts"\`, \`"Acme Store Support"\`
+Goal: Send emails with any customized mailing name, display name, and enabled domain per project, store, or email category — for example:
+- Display names: \`"${projectName}"\`, \`"storename_notification"\`, \`"storename_payment"\`, \`"Acme Store Support"\`
+- Mailing names & domains: \`orders@yourdomain.com\`, \`billing@yourdomain.com\`, \`notifications@yourdomain.com\`, \`support@yourdomain.com\`
 
-How OrbitMail Handles Sender Display Names:
-- Format the RFC 5322 \`from\` field as: \`"Custom Display Name" <contact@mail.orbitsaas.cloud>\` (or any verified domain address).
-- OrbitMail preserves your custom display name even if the sending domain is routed through \`contact@mail.orbitsaas.cloud\` (and automatically preserves your original domain in \`Reply-To\` if needed).
-- Brevo-style object format is also supported: \`sender: { name: "Custom Display Name", email: "contact@mail.orbitsaas.cloud" }\`.
+How OrbitMail Handles Custom Senders & Domains:
+- OrbitMail allows sending from every enabled domain and every mailing name (local-part) without forcing \`contact@mail.orbitsaas.cloud\`.
+- Format the RFC 5322 \`from\` field as: \`"Custom Display Name" <mailingname@yourdomain.com>\` (or any domain/mailing name).
+- Brevo-style object format is also supported: \`sender: { name: "Custom Display Name", email: "mailingname@yourdomain.com" }\`.
 
 Please update our email sending layer in this codebase with the following:
 
 1. Environment Variables (\`.env\`):
    ORBITMAIL_API_KEY="${key}"
    ORBITMAIL_URL="${hostUrl}/api/v1/send"
-   ORBITMAIL_FROM="contact@mail.orbitsaas.cloud"
+   ORBITMAIL_FROM="${effectiveSenderFrom}"
    ORBITMAIL_DEFAULT_SENDER_NAME="${projectName}"
 
 2. Add a Safe Sender Formatter & Dynamic \`sendEmail\` Helper:
@@ -349,7 +393,7 @@ Please update our email sending layer in this codebase with the following:
      return (match ? match[1] : value).trim();
    }
 
-   export function formatCustomSender(senderName?: string, baseFrom = process.env.ORBITMAIL_FROM || "contact@mail.orbitsaas.cloud"): string {
+   export function formatCustomSender(senderName?: string, baseFrom = process.env.ORBITMAIL_FROM || "${effectiveSenderFrom}"): string {
      const address = extractEmailAddress(baseFrom);
      const cleanName = (senderName ?? process.env.ORBITMAIL_DEFAULT_SENDER_NAME ?? "${projectName}")
        .replace(/["\\r\\n]/g, "")
@@ -376,6 +420,7 @@ Please update our email sending layer in this codebase with the following:
      subject,
      html,
      senderName,
+     fromAddress,
      channel = "default",
      storeName = "${projectSlug}",
      replyTo,
@@ -384,12 +429,13 @@ Please update our email sending layer in this codebase with the following:
      subject: string;
      html: string;
      senderName?: string;
+     fromAddress?: string;
      channel?: EmailChannel;
      storeName?: string;
      replyTo?: string;
    }) {
      const displayName = resolveProjectSenderName(storeName, channel, senderName);
-     const from = formatCustomSender(displayName);
+     const from = formatCustomSender(displayName, fromAddress);
 
      const res = await fetch(process.env.ORBITMAIL_URL || "${hostUrl}/api/v1/send", {
        method: "POST",
@@ -416,15 +462,15 @@ Please update our email sending layer in this codebase with the following:
    \`\`\`
 
 3. Wire Call Sites by Context:
-   - Order / general notifications: pass \`channel: "notification"\` (or \`senderName: "\${storeName}_notification"\`)
-   - Invoices / payment receipts: pass \`channel: "payment"\` (or \`senderName: "\${storeName}_payment"\`)
+   - Order / general notifications: pass \`channel: "notification"\` and \`fromAddress: "notifications@yourdomain.com"\`
+   - Invoices / payment receipts: pass \`channel: "payment"\` and \`fromAddress: "billing@yourdomain.com"\`
    - Brand / store-only emails: pass \`senderName: storeName\` (or \`channel: "default"\`)
-   - Multi-tenant apps: pass the active tenant/store name dynamically per request.
+   - Multi-tenant apps: pass the active tenant/store name and domain dynamically per request.
 
 4. Rules & Verification:
    - Never include raw newlines (\`\\r\`, \`\\n\`) or unescaped quotes in \`senderName\`.
-   - Keep the underlying email address on your verified OrbitMail domain (\`contact@mail.orbitsaas.cloud\` or your verified custom domain).
-   - Send two test emails with different custom names (e.g. \`${projectSlug}_notification\` and \`${projectSlug}_payment\`) and confirm the recipient inbox displays each custom name.`;
+   - Pass any mailing name and enabled domain in \`from\` (e.g. \`orders@yourdomain.com\`, \`support@yourdomain.com\`).
+   - Send two test emails with different custom names and mailing addresses and confirm the recipient inbox displays each custom name and domain.`;
 
 	const getDeploySnippet = () => {
 		switch (deployTarget) {
@@ -532,6 +578,37 @@ Please update our email sending layer in this codebase with the following:
 									<X className="h-3.5 w-3.5" />
 								</button>
 							)}
+						</div>
+
+						{/* Sender Email Customizer */}
+						<div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200/80 bg-white/80 px-3 py-2 text-xs dark:border-blue-900/60 dark:bg-neutral-900/70">
+							<Label htmlFor="routing-guide-sender-from" className="shrink-0 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+								Sender Email (from):
+							</Label>
+							<Input
+								id="routing-guide-sender-from"
+								type="email"
+								value={senderFrom}
+								onChange={(e) => setSenderFrom(e.target.value)}
+								placeholder="noreply@yourdomain.com"
+								className="h-7 min-w-[200px] flex-1 font-mono text-[11px]"
+							/>
+							<div className="flex flex-wrap items-center gap-1">
+								{availableDomains.map((dom) => (
+									<button
+										key={dom}
+										type="button"
+										onClick={() => setSenderFrom(`${currentSenderLocalPart}@${dom}`)}
+										className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
+											effectiveSenderFrom.endsWith(`@${dom}`)
+												? "border-blue-400 bg-blue-50 font-semibold text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300"
+												: "border-neutral-200 bg-neutral-50 text-neutral-600 hover:border-blue-300 hover:text-blue-700 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+										}`}
+									>
+										@{dom}
+									</button>
+								))}
+							</div>
 						</div>
 
 						{/* Top Level Tabs */}

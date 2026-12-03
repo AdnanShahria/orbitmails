@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { domains, mailboxes, users } from "@/db/schema";
 import { getMailboxAccessLevel } from "@/lib/mailboxes/access";
-import { formatEmailAddress, getEmailAddress } from "@/lib/email/address";
+import { formatEmailAddress, getEmailAddress, parseEmailAddressParts } from "@/lib/email/address";
 import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
 import { resolveMailboxDisplayName } from "@/lib/profile/identity-utils";
 
@@ -44,19 +44,27 @@ export async function getAuthorizedSenderAddress(
 		throw new Error("You do not have permission to send from this mailbox");
 	}
 
-	const requestedAddress = getEmailAddress(input.from);
+	const parsedFrom = parseEmailAddressParts(input.from);
+	const requestedAddress = (parsedFrom.address || getEmailAddress(input.from)).trim().toLowerCase();
 	const permittedAddresses = await getMailboxDomainAddresses(db, mailbox);
-	if (!permittedAddresses.includes(requestedAddress.toLowerCase())) {
+	const isAdmin = actor.role === "admin" || Boolean(actor.isPrimaryAdmin);
+	const isCustomAdminSender =
+		isAdmin &&
+		access.canSendAs &&
+		/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(requestedAddress);
+
+	if (!permittedAddresses.includes(requestedAddress) && !isCustomAdminSender) {
 		throw new Error("Sender address does not match the selected mailbox");
 	}
-	const senderAddress = requestedAddress.toLowerCase();
+	const senderAddress = requestedAddress;
 	// The primary mailbox sends under the account name; every other mailbox
 	// sends under its own.
 	const senderName = resolveMailboxDisplayName(mailbox, mailbox.ownerEmail, mailbox.ownerName);
 
 	if (access.canSendAs) {
+		const effectiveName = isAdmin && parsedFrom.name?.trim() ? parsedFrom.name.trim() : senderName;
 		return {
-			fromAddr: formatEmailAddress(senderAddress, senderName),
+			fromAddr: formatEmailAddress(senderAddress, effectiveName),
 			mailboxId: mailbox.id,
 		};
 	}

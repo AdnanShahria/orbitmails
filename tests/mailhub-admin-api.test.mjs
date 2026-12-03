@@ -164,7 +164,7 @@ test("POST /api/admin/mailhub/test-send validates input and executes dispatch wa
 	assert.ok(Array.isArray(data.result.waterfall), "Expected waterfall array");
 	assert.ok(Array.isArray(data.result.attempts), "Expected attempts array");
 
-	// 3. Custom senderName & HTML body are preserved and logged
+	// 3. Custom senderName & HTML body without senderAddress default cleanly to canonical address
 	const customHtml = "<h1>Order Paid</h1><p>Receipt #4242</p>";
 	const customReq = new Request("http://localhost:3000/api/admin/mailhub/test-send", {
 		method: "POST",
@@ -184,6 +184,28 @@ test("POST /api/admin/mailhub/test-send validates input and executes dispatch wa
 	const customData = await customRes.json();
 	assert.ok(customData.result, "Expected result object for custom compose test send");
 	assert.equal(customData.result.from, '"aurelia_payment" <contact@mail.orbitsaas.cloud>');
+
+	// 4. Custom senderAddress on any domain & mailing name + replyTo preserves the exact domain and mailing name
+	const customDomainReq = new Request("http://localhost:3000/api/admin/mailhub/test-send", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({
+			projectId: "proj_aurelia",
+			recipient: "buyer@orbitmails.internal",
+			subject: "Custom Domain Dispatch",
+			senderName: "aurelia_payment",
+			senderAddress: "billing@fashiondoniya.com",
+			replyTo: "support@fashiondoniya.com",
+			html: customHtml,
+			routingMode: "auto",
+		}),
+	});
+
+	const customDomainRes = await testSendModule.POST(customDomainReq);
+	assert.equal(customDomainRes.status, 200);
+	const customDomainData = await customDomainRes.json();
+	assert.ok(customDomainData.result, "Expected result object for custom domain test send");
+	assert.equal(customDomainData.result.from, '"aurelia_payment" <billing@fashiondoniya.com>');
 });
 
 test("POST /api/admin/mailhub/circuit-breaker resets and manages provider states", async () => {

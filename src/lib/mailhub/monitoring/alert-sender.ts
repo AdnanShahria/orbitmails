@@ -6,6 +6,7 @@
 import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { and, eq } from "drizzle-orm";
+import { getEmailAddress } from "@/lib/email/address";
 import { pickSystemSender } from "@/lib/email/system-mail";
 import { openMailer, type Mailer } from "@/../server/runtime/mailer";
 import type { AlertSendResult } from "./types";
@@ -136,8 +137,27 @@ export async function dispatchAlertEmail(
 		}
 	}
 
-	// Resolve sender identity (always deliver from canonical platform sender)
-	const fromAddress = "MailHub Alerts <contact@mail.orbitsaas.cloud>";
+	// Resolve sender identity dynamically (explicit env override -> system sender -> canonical fallback)
+	const envAny = env as unknown as Record<string, string | undefined>;
+	let senderEmail =
+		envAny.MAILHUB_ALERT_FROM?.trim() ||
+		(typeof process !== "undefined" ? process.env?.MAILHUB_ALERT_FROM?.trim() : undefined) ||
+		"";
+	if (!senderEmail) {
+		try {
+			const systemSender = await pickSystemSender(env);
+			if (systemSender?.address) {
+				senderEmail = systemSender.address;
+			}
+		} catch {
+			// Best-effort DB lookup; tests without full schema fall back cleanly
+		}
+	}
+	const resolvedAddress = getEmailAddress(senderEmail) || "contact@mail.orbitsaas.cloud";
+	const fromAddress = senderEmail.includes("<")
+		? senderEmail
+		: `MailHub Alerts <${resolvedAddress}>`;
+	const messageDomain = resolvedAddress.split("@")[1] || "mail.orbitsaas.cloud";
 
 	const emailMessage = {
 		from: fromAddress,
@@ -153,7 +173,7 @@ export async function dispatchAlertEmail(
 	};
 
 	try {
-		let messageId = `<mailhub-${crypto.randomUUID()}@mail.orbitsaas.cloud>`;
+		let messageId = `<mailhub-${crypto.randomUUID()}@${messageDomain}>`;
 
 		// 1. Cloudflare Workers SendEmail binding if present
 		if (env.EMAIL && typeof (env.EMAIL as any).send === "function") {

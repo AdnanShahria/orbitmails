@@ -8,7 +8,7 @@ import type {
 	ProviderSendResult,
 } from "./types";
 import { getEmailAddress } from "@/lib/email/address";
-import { CANONICAL_OUTBOUND_SENDER, extractDomain, fetchWithTimeout, mintMessageId, resolveCanonicalOutboundSender, toBase64 } from "./utils";
+import { CANONICAL_OUTBOUND_SENDER, fetchWithTimeout, isNonRoutableInternalAddress, mintMessageId, resolveOutboundSender, toBase64 } from "./utils";
 
 const DISALLOWED_CLOUDFLARE_HEADERS = new Set([
 	"reply-to",
@@ -159,28 +159,27 @@ export class CloudflareEmailAdapter implements ProviderAdapter<CloudflareCredent
 				? emailBinding.send(payload)
 				: sendViaCloudflareRestApi(cfAccountId, cfToken, payload, msgId, options?.timeoutMs);
 
-		// Keep the sender's own domain when it is already an active Cloudflare sending domain;
-		// otherwise normalize to the canonical verified mail.orbitsaas.cloud address (preserving display name & Reply-To).
+		// Preserve any valid sender address and display name across all domains;
+		// only fall back to an active domain or canonical address when the input is empty or non-routable.
 		const rawFrom = typeof message.from === "string" ? message.from : (message.from as any)?.address || "";
 		const senderAddress = getEmailAddress(rawFrom).trim().toLowerCase();
-		const senderDomain = senderAddress ? extractDomain(senderAddress) : "";
-		let canonicalTarget = CANONICAL_OUTBOUND_SENDER;
-		if (senderDomain && env?.DB) {
+		let fallbackTarget = CANONICAL_OUTBOUND_SENDER;
+		if ((!senderAddress || isNonRoutableInternalAddress(senderAddress)) && env?.DB) {
 			try {
-				const ownDomainRow = await env.DB.prepare(
-					"SELECT hostname FROM domains WHERE hostname = ? AND length(zone_id) = 32 AND status = 'active' AND sending_enabled = 1 LIMIT 1",
-				).bind(senderDomain).first();
-				if (ownDomainRow?.hostname) {
-					canonicalTarget = senderAddress;
+				const row = await env.DB.prepare(
+					"SELECT hostname FROM domains WHERE length(zone_id) = 32 AND status = 'active' AND sending_enabled = 1 ORDER BY CASE WHEN hostname = 'mail.orbitsaas.cloud' THEN 0 ELSE 1 END LIMIT 1",
+				).first();
+				if (row?.hostname) {
+					fallbackTarget = `contact@${String(row.hostname).trim().toLowerCase()}`;
 				}
 			} catch {
 				// Fall back to canonical outbound sender
 			}
 		}
-		const canonical = resolveCanonicalOutboundSender(rawFrom, message.headers, canonicalTarget);
+		const resolvedSender = resolveOutboundSender(rawFrom, message.headers, fallbackTarget);
 
 		const startTime = performance.now();
-		const messageId = canonical.headers["Message-ID"] ?? mintMessageId(canonical.from);
+		const messageId = resolvedSender.headers["Message-ID"] ?? mintMessageId(resolvedSender.from);
 		const attachments = message.attachments?.map((attachment) =>
 			attachment.disposition === "inline" && attachment.contentId
 				? {
@@ -214,7 +213,7 @@ export class CloudflareEmailAdapter implements ProviderAdapter<CloudflareCredent
 			};
 		};
 
-		const sendPayload = buildSendPayload(canonical.from, canonical.headers);
+		const sendPayload = buildSendPayload(resolvedSender.from, resolvedSender.headers);
 
 		try {
 			const response = await dispatch(sendPayload, messageId);
@@ -261,42 +260,7 @@ export class CloudflareEmailAdapter implements ProviderAdapter<CloudflareCredent
 						raw: restRes,
 					};
 				} catch {
-					// Fall through to verified hostname / provider error handling
-				}
-			}
-
-			if (!isRateLimit && env?.DB) {
-				try {
-					const row = await env.DB.prepare(
-						"SELECT hostname FROM domains WHERE length(zone_id) = 32 AND status = 'active' AND sending_enabled = 1 ORDER BY CASE WHEN hostname = 'mail.orbitsaas.cloud' THEN 0 ELSE 1 END LIMIT 1",
-					).first();
-					const verifiedHostname = row?.hostname ? String(row.hostname).trim().toLowerCase() : "";
-
-					if (verifiedHostname && !canonical.from.toLowerCase().includes(`@${verifiedHostname}`)) {
-						const fallbackCanonical = resolveCanonicalOutboundSender(
-							rawFrom,
-							message.headers,
-							`contact@${verifiedHostname}`,
-						);
-						const fallbackMsgId = fallbackCanonical.headers["Message-ID"] ?? mintMessageId(fallbackCanonical.from);
-						const retryRes = await dispatch(
-							buildSendPayload(fallbackCanonical.from, fallbackCanonical.headers),
-							fallbackMsgId,
-						);
-						const latencyMs = Math.round(performance.now() - startTime);
-						const returnedId = retryRes?.messageId ?? fallbackMsgId;
-						return {
-							success: true,
-							provider: this.provider,
-							messageId: returnedId,
-							providerMessageId: returnedId,
-							timestamp: Date.now(),
-							latencyMs,
-							raw: retryRes,
-						};
-					}
-				} catch {
-					// Fall through to throw original provider error
+					// Fall through to provider error handling
 				}
 			}
 

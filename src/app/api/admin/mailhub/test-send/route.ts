@@ -13,8 +13,8 @@ import {
 	formatAttemptsErrorSummary,
 	resolveAttemptHttpStatus,
 } from "@/lib/mailhub/diagnostics";
-import { CANONICAL_OUTBOUND_SENDER, resolveCanonicalOutboundSender } from "@/lib/mailhub/providers/utils";
-import { formatEmailAddress } from "@/lib/email/address";
+import { CANONICAL_OUTBOUND_SENDER, resolveOutboundSender } from "@/lib/mailhub/providers/utils";
+import { formatEmailAddress, parseEmailAddressParts } from "@/lib/email/address";
 import type { OutboundProviderMessage } from "@/lib/email/outbound-provider-types";
 import type { RoutingOptions } from "@/lib/mailhub/types";
 
@@ -76,7 +76,9 @@ const testSendSchema = z.object({
 	recipient: z.string().email(),
 	subject: z.string().min(1).max(500),
 	senderName: z.string().max(150).optional(),
-	senderAddress: z.string().email().optional(),
+	senderAddress: z.string().trim().email().optional(),
+	from: z.string().trim().min(3).max(500).optional(),
+	replyTo: z.string().trim().email().optional(),
 	html: z.string().max(1_000_000).optional(),
 	text: z.string().max(500_000).optional(),
 	routingMode: z.string().optional(),
@@ -104,13 +106,24 @@ export async function POST(request: Request) {
 		const projectSlug = project?.slug || data.projectId.replace(/^proj_/, "");
 
 		const requestedSender = data.senderAddress?.trim();
+		const requestedFrom = data.from?.trim();
 		const effectiveSenderName = data.senderName?.replace(/[\r\n]+/g, " ").trim() || projectName;
-		const formattedFrom = formatEmailAddress(
-			requestedSender || CANONICAL_OUTBOUND_SENDER,
-			effectiveSenderName,
+		let rawFrom: string;
+		if (requestedSender) {
+			rawFrom = formatEmailAddress(requestedSender, effectiveSenderName);
+		} else if (requestedFrom) {
+			const parsedFrom = parseEmailAddressParts(requestedFrom);
+			rawFrom = parsedFrom.name
+				? requestedFrom
+				: formatEmailAddress(parsedFrom.address || requestedFrom, effectiveSenderName);
+		} else {
+			rawFrom = formatEmailAddress(CANONICAL_OUTBOUND_SENDER, effectiveSenderName);
+		}
+		const outboundSender = resolveOutboundSender(
+			rawFrom,
+			data.replyTo?.trim() ? { "Reply-To": data.replyTo.trim() } : undefined,
 		);
-		const canonicalSender = resolveCanonicalOutboundSender(formattedFrom);
-		const fromAddress = canonicalSender.from;
+		const fromAddress = outboundSender.from;
 
 		const routingOptions: RoutingOptions = {};
 		if (data.routingMode && data.routingMode !== "auto") {
@@ -140,10 +153,10 @@ export async function POST(request: Request) {
 				: `${data.subject}\n\nTest dispatch from OrbitMails MailHub engine.\nRecipient: ${data.recipient}\nProject: ${projectName} (${projectSlug})\nFrom: ${fromAddress}`);
 
 		const outboundMessage: OutboundProviderMessage = {
-			from: canonicalSender.from,
+			from: outboundSender.from,
 			to: [data.recipient],
 			subject: data.subject,
-			headers: Object.keys(canonicalSender.headers).length ? canonicalSender.headers : undefined,
+			headers: Object.keys(outboundSender.headers).length ? outboundSender.headers : undefined,
 			html: finalHtml,
 			text: finalText,
 		};
@@ -170,7 +183,7 @@ export async function POST(request: Request) {
 				fallbackError: sendErr,
 				fallbackProvider: providerUsed,
 				stage: sendErr?.code === "INVALID_PAYLOAD" ? "validation" : "provider_attempt",
-				fromAddress: canonicalSender.from,
+				fromAddress: outboundSender.from,
 				totalLatencyMs: elapsedMs,
 			});
 
@@ -275,7 +288,7 @@ export async function POST(request: Request) {
 			fallbackError: failoverResult.success ? undefined : (failoverResult as any).message,
 			fallbackProvider: providerUsed,
 			fallbackProviderCredId: (failoverResult as any).providerCredId,
-			fromAddress: canonicalSender.from,
+			fromAddress: outboundSender.from,
 			totalLatencyMs: latencyMs,
 			stage: failoverResult.success ? "delivered" : "failover_exhausted",
 		});
@@ -334,7 +347,7 @@ export async function POST(request: Request) {
 					latencyMs,
 					messageId,
 					deliveryId: failoverResult.deliveryId,
-					from: canonicalSender.from,
+					from: outboundSender.from,
 					attempts: diagnostics.attempts,
 					waterfall: diagnostics.attempts.map((a) => ({
 						provider: a.provider,
@@ -356,7 +369,7 @@ export async function POST(request: Request) {
 				latencyMs,
 				messageId,
 				deliveryId: failoverResult.deliveryId,
-				from: canonicalSender.from,
+				from: outboundSender.from,
 				attempts,
 				waterfall,
 			},

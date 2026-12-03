@@ -412,10 +412,13 @@ test("WP-07 / MailHub: sendSingleNormalizedMessage executes failover, atomic quo
 	t.after(() => { globalThis.fetch = originalFetch; });
 
 	let brevoCalled = false;
-	globalThis.fetch = async (url) => {
+	let brevoSenderEmail = null;
+	globalThis.fetch = async (url, init) => {
 		const urlStr = String(url);
 		if (urlStr.includes("brevo.com")) {
 			brevoCalled = true;
+			const parsedBody = JSON.parse(String(init?.body || "{}"));
+			brevoSenderEmail = parsedBody?.sender?.email || null;
 			return new Response(JSON.stringify({ messageId: "<brevo-test-msg-001@brevo.com>" }), {
 				status: 201,
 				headers: { "Content-Type": "application/json" },
@@ -445,10 +448,11 @@ test("WP-07 / MailHub: sendSingleNormalizedMessage executes failover, atomic quo
 
 	const result = await sendSingleNormalizedMessage(env, payload, auth, "https://mailhub.local");
 
-	// 1. Verify response shape
+	// 1. Verify response shape and exact sender preservation
 	assert.ok(result.id, "Result should return message ID");
 	assert.strictEqual(result.messageId, "<brevo-test-msg-001@brevo.com>");
 	assert.strictEqual(brevoCalled, true, "Primary Brevo provider should be called");
+	assert.strictEqual(brevoSenderEmail, "onboarding@aurelia.com", "Upstream provider must receive exact sender address");
 
 	// 2. Verify Sent copy recorded in user's messages table in D1
 	const sentMessages = database.db.prepare("SELECT * FROM messages WHERE from_addr = 'onboarding@aurelia.com'").all();
@@ -833,4 +837,60 @@ test("Webmail sendEmail on Cloudflare domain fails over to configured MailHub pr
 	assert.ok(saved);
 	assert.strictEqual(saved.status, "sent");
 	assert.ok(saved.provider_message_id && saved.provider_message_id.includes("@aurelia.com"));
+});
+
+test("WP-07 / MailHub: Project key sends from any unregistered domain and custom mailing name without FK errors", async (t) => {
+	const database = await setupTestDb();
+	t.after(() => database.db.close());
+
+	// Remove all registered domains so only the synthetic dom_project_default path is used
+	database.db.exec("DELETE FROM mailboxes; DELETE FROM domains;");
+
+	const mockKv = createMockKv();
+	const env = {
+		DB: database,
+		KV: mockKv,
+		ROUTER_KV: mockKv,
+	};
+
+	const originalFetch = globalThis.fetch;
+	t.after(() => { globalThis.fetch = originalFetch; });
+
+	let receivedSender = null;
+	globalThis.fetch = async (url, init) => {
+		if (String(url).includes("brevo.com")) {
+			const parsedBody = JSON.parse(String(init?.body || "{}"));
+			receivedSender = parsedBody?.sender || null;
+			return new Response(JSON.stringify({ messageId: "<brevo-custom-dom-001@brevo.com>" }), {
+				status: 201,
+				headers: { "Content-Type": "application/json" },
+			});
+		}
+		return new Response("Not found", { status: 404 });
+	};
+
+	const payload = normalizePayload({
+		from: '"Fashion Doniya Orders" <orders@fashiondoniya.com>',
+		to: "shopper@example.com",
+		subject: "Order Confirmed #8891",
+		html: "<p>Your order is confirmed!</p>",
+	});
+
+	const auth = {
+		userId: "proj_aurelia",
+		projectId: "proj_aurelia",
+		projectSlug: "aurelia",
+		environment: "live",
+		keyId: "key_1",
+		keyKind: "project",
+		scopes: ["send", "*"],
+		mailboxIds: null,
+	};
+
+	const result = await sendSingleNormalizedMessage(env, payload, auth, "https://mailhub.local");
+	assert.strictEqual(result.messageId, "<brevo-custom-dom-001@brevo.com>");
+	assert.deepStrictEqual(receivedSender, {
+		email: "orders@fashiondoniya.com",
+		name: "Fashion Doniya Orders",
+	});
 });

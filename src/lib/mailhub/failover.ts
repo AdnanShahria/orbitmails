@@ -217,7 +217,7 @@ export async function resolveCandidateCredentials(
 		case "mailgun":
 			return {
 				apiKey: "",
-				domain: envAny.MAILGUN_DOMAIN || processEnv?.MAILGUN_DOMAIN || "mg.orbitsaas.cloud",
+				domain: envAny.MAILGUN_DOMAIN || processEnv?.MAILGUN_DOMAIN || "",
 				region: envAny.MAILGUN_REGION || processEnv?.MAILGUN_REGION || "us",
 			};
 		case "ses": {
@@ -293,7 +293,7 @@ function resolveServerEnvCredentials(
 			return apiKey
 				? {
 						apiKey,
-						domain: envAny.MAILGUN_DOMAIN || processEnv?.MAILGUN_DOMAIN || "mg.orbitsaas.cloud",
+						domain: envAny.MAILGUN_DOMAIN || processEnv?.MAILGUN_DOMAIN || "",
 						region: envAny.MAILGUN_REGION || processEnv?.MAILGUN_REGION || "us",
 					}
 				: null;

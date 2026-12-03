@@ -10,6 +10,8 @@ import { DEFAULT_HIGH_THROUGHPUT_CONFIG } from "./types";
 import { buildCandidateProviders } from "@/lib/mailhub/router";
 import { resolveCandidateCredentials, sendWithFailover } from "@/lib/mailhub/failover";
 import { flushBatchToD1 } from "@/lib/mailhub/logging";
+import { buildDeliveryDiagnostics } from "@/lib/mailhub/diagnostics";
+import { resolveOutboundSender } from "@/lib/mailhub/providers/utils";
 import type { SendLogEntry } from "@/lib/mailhub/types";
 import { acquireQuotaPermit } from "./token-lease-pool";
 import { getTodayUtcDateBucket } from "@/lib/router/quota-client";
@@ -106,20 +108,22 @@ export async function processParallelQueueBatch(
 				effectiveCandidates = candidates.slice(1);
 			}
 
+			const outboundSender = resolveOutboundSender(job.payload.from, job.payload.headers);
+
 			// 3. Dispatch via failover engine
 			const result = await sendWithFailover({
 				env: env as any,
 				projectId: job.projectId,
 				deliveryId: job.jobId,
 				message: {
-					from: job.payload.from,
+					from: outboundSender.from,
 					to: Array.isArray(job.payload.to) ? job.payload.to : [job.payload.to],
 					cc: job.payload.cc,
 					bcc: job.payload.bcc,
 					subject: job.payload.subject,
 					html: job.payload.html,
 					text: job.payload.text,
-					headers: job.payload.headers,
+					headers: outboundSender.headers,
 					attachments: job.payload.attachments as any,
 				},
 				candidates: effectiveCandidates,
@@ -147,6 +151,17 @@ export async function processParallelQueueBatch(
 					sentAt: Date.now(),
 					htmlSnippet: job.payload.html ? job.payload.html.slice(0, 1500) : null,
 					textContent: job.payload.text ? job.payload.text.slice(0, 1000) : null,
+					...(jobs.length <= 50
+						? {
+								diagnostics: buildDeliveryDiagnostics({
+									deliveryId: result.deliveryId,
+									attempts: result.attempts,
+									fromAddress: outboundSender.from,
+									totalLatencyMs: latencyMs,
+									stage: "delivered",
+								}),
+						  }
+						: {}),
 				});
 			} else {
 				failedCount++;
@@ -165,11 +180,22 @@ export async function processParallelQueueBatch(
 					sentAt: Date.now(),
 					htmlSnippet: job.payload.html ? job.payload.html.slice(0, 1500) : null,
 					textContent: job.payload.text ? job.payload.text.slice(0, 1000) : null,
+					diagnostics: buildDeliveryDiagnostics({
+						deliveryId: result.deliveryId,
+						attempts: result.failedAttempts,
+						fallbackError: result.message,
+						fallbackProvider: lastAttempt?.provider || "unknown",
+						fallbackProviderCredId: lastAttempt?.providerCredId,
+						fromAddress: outboundSender.from,
+						totalLatencyMs: latencyMs,
+						stage: "failover_exhausted",
+					}),
 				});
 			}
 		} catch (err) {
 			failedCount++;
 			const latencyMs = Date.now() - jobStart;
+			const outboundSender = resolveOutboundSender(job.payload.from, job.payload.headers);
 			sendLogs.push({
 				id: `log_${job.jobId}`,
 				projectId: job.projectId,
@@ -184,6 +210,14 @@ export async function processParallelQueueBatch(
 				sentAt: Date.now(),
 				htmlSnippet: job.payload.html ? job.payload.html.slice(0, 1500) : null,
 				textContent: job.payload.text ? job.payload.text.slice(0, 1000) : null,
+				diagnostics: buildDeliveryDiagnostics({
+					deliveryId: job.jobId,
+					fallbackError: err,
+					fallbackProvider: "routing",
+					fromAddress: outboundSender.from,
+					totalLatencyMs: latencyMs,
+					stage: "unexpected_error",
+				}),
 			});
 		}
 	});

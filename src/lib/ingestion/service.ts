@@ -44,7 +44,7 @@ import {
 	cleanProviderErrorMessage,
 	formatAttemptsErrorSummary,
 } from "@/lib/mailhub/diagnostics";
-import { resolveCanonicalOutboundSender } from "@/lib/mailhub/providers/utils";
+import { resolveOutboundSender } from "@/lib/mailhub/providers/utils";
 import type { RankedProvider } from "@/lib/mailhub/types";
 import { normalizePayload } from "./normalizer";
 import {
@@ -90,7 +90,12 @@ export async function resolveOrProvisionMailbox(
 		}
 	}
 
-	// 2. Look for existing mailbox under this domain matching localPart
+	// 2. If synthetic domain (arbitrary external domain not stored in D1), skip mailbox provisioning
+	if (domain.id === "dom_project_default") {
+		return { mailboxId: "", displayName };
+	}
+
+	// 3. Look for existing mailbox under this domain matching localPart
 	const [matchingMailbox] = await db
 		.select()
 		.from(mailboxes)
@@ -213,7 +218,7 @@ export async function sendSingleNormalizedMessage(
 	);
 
 	// Check mailbox scope if restricted on API key
-	if (auth.mailboxIds && !auth.mailboxIds.includes(mailboxId)) {
+	if (auth.mailboxIds && (!mailboxId || !auth.mailboxIds.includes(mailboxId))) {
 		const error = new Error(`Mailbox not found or unauthorized for this key.`);
 		(error as any).statusCode = 404;
 		(error as any).name = "mailbox_not_found";
@@ -312,18 +317,18 @@ export async function sendSingleNormalizedMessage(
 			effectiveCandidates = candidates.filter((c) => !c.dailySlice || c.dailySlice <= 0);
 		}
 
-		// 4c. Execute delivery via sendWithFailover using canonical platform sender contact@mail.orbitsaas.cloud
-		const canonicalSender = resolveCanonicalOutboundSender(payload.from, headers);
+		// 4c. Execute delivery via sendWithFailover preserving the requested sender domain and mailing name
+		const outboundSender = resolveOutboundSender(payload.from, headers);
 
 		const outboundMessage: OutboundProviderMessage = {
-			from: canonicalSender.from,
+			from: outboundSender.from,
 			to: payload.to,
 			cc: payload.cc.length > 0 ? payload.cc : undefined,
 			bcc: payload.bcc.length > 0 ? payload.bcc : undefined,
 			subject: payload.subject,
 			html: payload.html,
 			text: payload.text,
-			headers: canonicalSender.headers,
+			headers: outboundSender.headers,
 			attachments: payload.attachments.length > 0 ? payload.attachments : undefined,
 		};
 
@@ -366,7 +371,7 @@ export async function sendSingleNormalizedMessage(
 				fallbackProvider: providerUsed,
 				fallbackProviderCredId: providerCredId,
 				stage: sendErr?.code === "INVALID_PAYLOAD" ? "validation" : "provider_attempt",
-				fromAddress: canonicalSender.from,
+				fromAddress: outboundSender.from,
 				totalLatencyMs: elapsedMs,
 			});
 
@@ -422,64 +427,63 @@ export async function sendSingleNormalizedMessage(
 			const messageRecordId = newId("msg");
 			const db = getDb(env);
 
-			// Record Sent copy into user's messages table in D1 so email appears in webmail Sent box
-			try {
-				await db.insert(messages).values({
-					id: messageRecordId,
-					userId: authDomain.domain.userId,
-					mailboxId,
-					direction: "outbound",
-					providerMessageId: failoverResult.providerMessageId || failoverResult.messageId,
-					fromAddr: payload.from,
-					toAddr: payload.to.join(", "),
-					ccAddr: payload.cc.length > 0 ? payload.cc.join(", ") : null,
-					bccAddr: payload.bcc.length > 0 ? payload.bcc.join(", ") : null,
-					replyTo: payload.replyTo || null,
-					subject: payload.subject,
-					snippet: buildSnippet(payload.text ?? null, payload.html ?? null),
-					textBody: payload.text ?? null,
-					htmlBody: payload.html ?? null,
-					status: "sent",
-					read: true,
-					threadId: normalizeMessageId(failoverResult.messageId) || messageRecordId,
-					inReplyTo: payload.inReplyTo ? normalizeMessageId(payload.inReplyTo) : null,
-					references: payload.references
-						? Array.isArray(payload.references)
-							? payload.references.join(" ")
-							: payload.references
-						: null,
-					createdAt: new Date(),
-				});
+			// Record Sent copy into user's messages table in D1 when a mailbox row exists
+			if (mailboxId) {
+				try {
+					await db.insert(messages).values({
+						id: messageRecordId,
+						userId: authDomain.domain.userId,
+						mailboxId,
+						direction: "outbound",
+						providerMessageId: failoverResult.providerMessageId || failoverResult.messageId,
+						fromAddr: payload.from,
+						toAddr: payload.to.join(", "),
+						ccAddr: payload.cc.length > 0 ? payload.cc.join(", ") : null,
+						bccAddr: payload.bcc.length > 0 ? payload.bcc.join(", ") : null,
+						replyTo: payload.replyTo || null,
+						subject: payload.subject,
+						snippet: buildSnippet(payload.text ?? null, payload.html ?? null),
+						textBody: payload.text ?? null,
+						htmlBody: payload.html ?? null,
+						status: "sent",
+						read: true,
+						threadId: normalizeMessageId(failoverResult.messageId) || messageRecordId,
+						inReplyTo: payload.inReplyTo ? normalizeMessageId(payload.inReplyTo) : null,
+						references: payload.references
+							? Array.isArray(payload.references)
+								? payload.references.join(" ")
+								: payload.references
+							: null,
+						createdAt: new Date(),
+					});
 
-				if (payload.attachments && payload.attachments.length > 0 && env.BUCKET) {
-					await storeMessageAttachments(
-						env,
-						messageRecordId,
-						payload.attachments.map((att) => ({
-							filename: att.filename,
-							type: att.type,
-							content: att.content,
-							disposition: att.disposition,
-							contentId: att.contentId,
-						})),
-					).catch((err) => console.warn("[MailHub] Attachment storage skipped:", err));
+					if (payload.attachments && payload.attachments.length > 0 && env.BUCKET) {
+						await storeMessageAttachments(
+							env,
+							messageRecordId,
+							payload.attachments.map((att) => ({
+								filename: att.filename,
+								type: att.type,
+								content: att.content,
+								disposition: att.disposition,
+								contentId: att.contentId,
+							})),
+						).catch((err) => console.warn("[MailHub] Attachment storage skipped:", err));
+					}
+				} catch (dbErr) {
+					console.error("[MailHub Ingestion] Failed to record Sent copy in messages table:", dbErr);
 				}
-			} catch (dbErr) {
-				console.error("[MailHub Ingestion] Failed to record Sent copy in messages table:", dbErr);
 			}
 
 			// Record send log in email_router_send_logs via createSendLogEntry & flushBatchToD1
 			try {
-				const successDiagnostics =
-					failoverResult.failoverCount > 0 || failoverResult.attempts.length > 1
-						? buildDeliveryDiagnostics({
-								deliveryId: failoverResult.deliveryId,
-								attempts: failoverResult.attempts,
-								fromAddress: canonicalSender.from,
-								totalLatencyMs: failoverResult.latencyMs || 0,
-								stage: "delivered",
-						  })
-						: undefined;
+				const successDiagnostics = buildDeliveryDiagnostics({
+					deliveryId: failoverResult.deliveryId,
+					attempts: failoverResult.attempts,
+					fromAddress: outboundSender.from,
+					totalLatencyMs: failoverResult.latencyMs || 0,
+					stage: "delivered",
+				});
 
 				const logEntry = createSendLogEntry({
 					projectId: auth.projectId,
@@ -528,7 +532,7 @@ export async function sendSingleNormalizedMessage(
 			fallbackError: failoverResult.message,
 			fallbackProvider: lastAttempt?.provider || "unknown",
 			fallbackProviderCredId: lastAttempt?.providerCredId,
-			fromAddress: canonicalSender.from,
+			fromAddress: outboundSender.from,
 			totalLatencyMs,
 			stage: "failover_exhausted",
 		});

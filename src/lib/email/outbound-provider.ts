@@ -7,6 +7,7 @@ import type { OutboundProviderConfig, OutboundProviderMessage, ResendKeyStatus }
 import { getMailHubState } from "@/lib/mailhub/storage";
 import {
 	BrevoAdapter,
+	CANONICAL_OUTBOUND_SENDER,
 	CloudflareEmailAdapter,
 	MailgunAdapter,
 	type MailHubProviderType,
@@ -156,7 +157,7 @@ export async function resolveConfiguredMailHubFallbacks(env: CloudflareEnv): Pro
 	if (mailgunKey) {
 		register("mailgun", {
 			apiKey: mailgunKey,
-			domain: envAny.MAILGUN_DOMAIN || procEnv.MAILGUN_DOMAIN || "mg.orbitsaas.cloud",
+			domain: envAny.MAILGUN_DOMAIN || procEnv.MAILGUN_DOMAIN || "",
 			region: envAny.MAILGUN_REGION || procEnv.MAILGUN_REGION || "us",
 		});
 	}
@@ -209,7 +210,7 @@ export async function resolveConfiguredMailHubFallbacks(env: CloudflareEnv): Pro
 					if (apiKey) {
 						register("mailgun", {
 							apiKey,
-							domain: parsed.domain || envAny.MAILGUN_DOMAIN || "mg.orbitsaas.cloud",
+							domain: parsed.domain || envAny.MAILGUN_DOMAIN || "",
 							region: parsed.region || envAny.MAILGUN_REGION || "us",
 						});
 					}
@@ -271,7 +272,7 @@ export async function resolveConfiguredMailHubFallbacks(env: CloudflareEnv): Pro
 			} else if (prov === "mailgun") {
 				register("mailgun", {
 					apiKey: rawKey,
-					domain: (provConfig as any).domain || envAny.MAILGUN_DOMAIN || "mg.orbitsaas.cloud",
+					domain: (provConfig as any).domain || envAny.MAILGUN_DOMAIN || "",
 					region: (provConfig as any).region || envAny.MAILGUN_REGION || "us",
 				});
 			} else {
@@ -331,7 +332,9 @@ async function tryMailHubFallbacks(
 		await sleepHold(initialHoldMs);
 	}
 
-	const canonical = resolveCanonicalOutboundSender(message.from, message.headers);
+	const canonical = resolveCanonicalOutboundSender(message.from, message.headers, CANONICAL_OUTBOUND_SENDER, {
+		forceCanonical: true,
+	});
 	const canRetryCanonical =
 		canonical.from &&
 		getEmailAddress(canonical.from).toLowerCase() !== getEmailAddress(message.from).toLowerCase();

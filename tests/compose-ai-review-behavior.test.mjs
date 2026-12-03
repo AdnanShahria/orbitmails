@@ -30,7 +30,11 @@ export function useSelectedMailbox() { return globalThis.__reviewTestMailboxes; 
 export function useCompose() { return { showNotice() {}, openComposer() {} }; }
 `],
   ["@/lib/auth/client", `
+export const AUTH_SESSION_CHANGED_EVENT = "orbitflare:auth-session-changed";
 export function authFetch(...args) { return globalThis.__reviewTestFetch(...args); }
+`],
+  ["@/hooks/use-current-user", `
+export function useCurrentUser() { return null; }
 `],
   ["@/lib/messages/detail-cache", `
 export function clearMessageDetailCache() {}

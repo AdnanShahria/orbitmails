@@ -115,13 +115,8 @@ export async function GET(request: Request) {
 							params.push(status);
 						}
 					}
-					if (search) {
-						sql += ` AND (to_address LIKE ? OR subject LIKE ? OR id LIKE ?)`;
-						params.push(`%${search}%`, `%${search}%`, `%${search}%`);
-					}
-
 					sql += ` ORDER BY sent_at DESC LIMIT ?`;
-					params.push(limit);
+					params.push(search ? Math.min(500, limit * 4) : limit);
 
 					const stmt = access.env.DB.prepare(sql).bind(...params);
 					const result = await stmt.all();
@@ -213,12 +208,12 @@ export async function GET(request: Request) {
 		}
 
 		// Load persisted rich delivery diagnostics for these log IDs
-		const rowIds = rawRows.slice(0, limit).map((r: any) => String(r.id)).filter(Boolean);
+		const candidateRows = search ? rawRows : rawRows.slice(0, limit);
+		const rowIds = candidateRows.map((r: any) => String(r.id)).filter(Boolean);
 		const diagnosticsMap = await getDeliveryDiagnosticsMap(rowIds, access.env as any);
 
 		// Format raw rows to match MailHubActivityItem exactly
-		const activities: MailHubActivityItem[] = rawRows
-			.slice(0, limit)
+		let activities: MailHubActivityItem[] = candidateRows
 			.map((row: any) => {
 				const rowId = String(row.id);
 				const diag = diagnosticsMap.get(rowId);
@@ -368,7 +363,7 @@ export async function GET(request: Request) {
 					subject,
 					messageId,
 					headers: {
-						From: `${projectName} <${fromAddress}>`,
+						From: fromAddress.includes("<") ? fromAddress : `${projectName} <${fromAddress}>`,
 						To: toAddress,
 						Subject: subject,
 						"Message-ID": messageId,
@@ -399,6 +394,19 @@ export async function GET(request: Request) {
 
 				return item;
 			});
+
+		if (search) {
+			activities = activities
+				.filter(
+					(item) =>
+						item.recipient.toLowerCase().includes(search) ||
+						item.subject.toLowerCase().includes(search) ||
+						item.id.toLowerCase().includes(search) ||
+						(item.fromAddress || "").toLowerCase().includes(search) ||
+						item.projectName.toLowerCase().includes(search),
+				)
+				.slice(0, limit);
+		}
 
 		return NextResponse.json(
 			{

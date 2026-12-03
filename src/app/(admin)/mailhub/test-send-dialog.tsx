@@ -35,7 +35,25 @@ interface TestSendDialogProps {
 
 type EditorTab = "html" | "preview";
 
-function buildDefaultHtml(project: MailHubProject, senderName: string, title: string): string {
+const DEFAULT_MAILING_NAMES = ["contact", "noreply", "notifications", "billing", "support", "info"] as const;
+
+function splitEmailParts(address: string, fallbackDomain: string): { localPart: string; domain: string } {
+  const trimmed = address.trim();
+  const atIndex = trimmed.lastIndexOf("@");
+  if (atIndex > 0) {
+    const localPart = trimmed.slice(0, atIndex).trim() || "contact";
+    const domain = trimmed.slice(atIndex + 1).trim().toLowerCase() || fallbackDomain;
+    return { localPart, domain };
+  }
+  return { localPart: trimmed || "contact", domain: fallbackDomain };
+}
+
+function buildDefaultHtml(
+  project: MailHubProject,
+  senderName: string,
+  title: string,
+  fromAddress = "contact@mail.orbitsaas.cloud",
+): string {
   const safeName = senderName.trim() || project.name;
   const safeTitle = title.trim() || "MailHub Test Dispatch";
   return `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 14px; background: #ffffff; color: #111827;">
@@ -47,6 +65,7 @@ function buildDefaultHtml(project: MailHubProject, senderName: string, title: st
   <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px; font-size: 12px; color: #334155;">
     <div><strong>Project:</strong> ${project.name} (${project.slug})</div>
     <div><strong>Sender Name:</strong> ${safeName}</div>
+    <div><strong>From:</strong> ${fromAddress}</div>
   </div>
 </div>`;
 }
@@ -54,12 +73,14 @@ function buildDefaultHtml(project: MailHubProject, senderName: string, title: st
 function buildPresetHtml(
   preset: "default" | "notification" | "payment",
   project: MailHubProject,
-): { senderName: string; title: string; html: string } {
+  currentDomain: string,
+): { senderName: string; mailingName: string; title: string; html: string } {
   if (preset === "notification") {
     const name = `${project.slug}_notification`;
     const title = `[${project.name}] New activity notification`;
     return {
       senderName: name,
+      mailingName: "notifications",
       title,
       html: `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 14px; background: #ffffff; color: #111827;">
   <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 600; color: #2563eb;">${name}</p>
@@ -77,6 +98,7 @@ function buildPresetHtml(
     const title = `Payment Receipt from ${project.name}`;
     return {
       senderName: name,
+      mailingName: "billing",
       title,
       html: `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 14px; background: #ffffff; color: #111827;">
   <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 600; color: #059669;">${name}</p>
@@ -95,8 +117,9 @@ function buildPresetHtml(
   const title = `MailHub Test Dispatch: ${project.name}`;
   return {
     senderName: project.name,
+    mailingName: "contact",
     title,
-    html: buildDefaultHtml(project, project.name, title),
+    html: buildDefaultHtml(project, project.name, title, `contact@${currentDomain}`),
   };
 }
 
@@ -107,7 +130,9 @@ export function TestSendDialog({
   onSuccessSend,
 }: TestSendDialogProps) {
   const [senderName, setSenderName] = useState("");
-  const [senderAddress, setSenderAddress] = useState("");
+  const [senderAddress, setSenderAddress] = useState("contact@mail.orbitsaas.cloud");
+  const [availableDomains, setAvailableDomains] = useState<string[]>(["mail.orbitsaas.cloud"]);
+  const [replyTo, setReplyTo] = useState("");
   const [showReplyTo, setShowReplyTo] = useState(false);
   const [recipient, setRecipient] = useState("");
   const [subject, setSubject] = useState("MailHub Test Dispatch: Intelligent Failover Verification");
@@ -140,9 +165,12 @@ export function TestSendDialog({
   useEffect(() => {
     if (isOpen && project) {
       const initialTitle = `MailHub Test Dispatch: ${project.name}`;
+      const defaultAddr = `contact@${availableDomains[0] || "mail.orbitsaas.cloud"}`;
       setSenderName(project.name);
+      setSenderAddress(defaultAddr);
+      setReplyTo("");
       setSubject(initialTitle);
-      setHtmlBody(buildDefaultHtml(project, project.name, initialTitle));
+      setHtmlBody(buildDefaultHtml(project, project.name, initialTitle, defaultAddr));
       setEditorTab("html");
       setErrorMessage(null);
       setErrorCode(null);
@@ -151,10 +179,46 @@ export function TestSendDialog({
     }
   }, [isOpen, project?.id]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    void authFetch("/api/domains", { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as { domains?: Array<{ hostname?: string; status?: string }> };
+      })
+      .then((data) => {
+        if (!active || !data?.domains?.length) return;
+        const hostnames = Array.from(
+          new Set(
+            data.domains
+              .map((d) => String(d.hostname || "").trim().toLowerCase())
+              .filter(Boolean),
+          ),
+        );
+        if (hostnames.length > 0) {
+          setAvailableDomains(hostnames);
+          setSenderAddress((current) => {
+            if (!current || current === "contact@mail.orbitsaas.cloud") {
+              return `contact@${hostnames[0]}`;
+            }
+            return current;
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
+
   if (!isOpen || !project) return null;
 
+  const fallbackDomain = availableDomains[0] || "mail.orbitsaas.cloud";
+  const effectiveSenderAddress = senderAddress.trim() || `contact@${fallbackDomain}`;
+  const currentSenderParts = splitEmailParts(effectiveSenderAddress, fallbackDomain);
   const effectiveDisplayName = senderName.trim() || project.name;
-  const senderPreview = `"${effectiveDisplayName}" <contact@mail.orbitsaas.cloud>`;
+  const senderPreview = `"${effectiveDisplayName}" <${effectiveSenderAddress}>`;
 
   function wrapSelection(openTag: string, closeTag: string, fallbackText: string) {
     const el = textareaRef.current;
@@ -177,8 +241,9 @@ export function TestSendDialog({
 
   function applyPreset(preset: "default" | "notification" | "payment") {
     if (!project) return;
-    const next = buildPresetHtml(preset, project);
+    const next = buildPresetHtml(preset, project, currentSenderParts.domain);
     setSenderName(next.senderName);
+    setSenderAddress(`${next.mailingName}@${currentSenderParts.domain}`);
     setSubject(next.title);
     setHtmlBody(next.html);
   }
@@ -200,7 +265,8 @@ export function TestSendDialog({
           recipient: recipient.trim(),
           subject: subject.trim(),
           senderName: effectiveDisplayName,
-          senderAddress: senderAddress.trim() || undefined,
+          senderAddress: effectiveSenderAddress,
+          replyTo: replyTo.trim() || undefined,
           html: htmlBody.trim() || undefined,
           routingMode: routingMode === "auto" ? undefined : routingMode,
         }),
@@ -408,6 +474,56 @@ export function TestSendDialog({
               </div>
             </div>
 
+            {/* Sender From Address Row (Any Mailing Name & Any Domain) */}
+            <div className="space-y-1.5 px-5 py-2.5">
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="test-send-from"
+                  className="w-16 shrink-0 text-xs font-medium text-neutral-500 dark:text-neutral-400"
+                >
+                  From
+                </label>
+                <input
+                  id="test-send-from"
+                  type="email"
+                  value={senderAddress}
+                  placeholder={`e.g. noreply@${fallbackDomain} or any@yourdomain.com`}
+                  onChange={(e) => setSenderAddress(e.target.value)}
+                  className="min-w-0 flex-1 bg-transparent font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1 pl-18">
+                {DEFAULT_MAILING_NAMES.map((local) => (
+                  <button
+                    key={local}
+                    type="button"
+                    onClick={() => setSenderAddress(`${local}@${currentSenderParts.domain}`)}
+                    className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
+                      currentSenderParts.localPart.toLowerCase() === local
+                        ? "border-blue-400 bg-blue-50 font-semibold text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300"
+                        : "border-neutral-200 bg-neutral-50 text-neutral-600 hover:border-blue-300 hover:text-blue-700 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+                    }`}
+                  >
+                    {local}@
+                  </button>
+                ))}
+                {availableDomains.map((dom) => (
+                  <button
+                    key={dom}
+                    type="button"
+                    onClick={() => setSenderAddress(`${currentSenderParts.localPart}@${dom}`)}
+                    className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
+                      currentSenderParts.domain === dom
+                        ? "border-emerald-400 bg-emerald-50 font-semibold text-emerald-700 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                        : "border-neutral-200 bg-neutral-50 text-neutral-600 hover:border-emerald-300 hover:text-emerald-700 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+                    }`}
+                  >
+                    @{dom}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Optional Reply-To Row */}
             {showReplyTo && (
               <div className="flex items-center gap-2 bg-neutral-50/50 px-5 py-2 dark:bg-neutral-950/30">
@@ -420,9 +536,9 @@ export function TestSendDialog({
                 <input
                   id="test-send-reply-to"
                   type="email"
-                  value={senderAddress}
-                  placeholder="Optional Reply-To address (dispatches via contact@mail.orbitsaas.cloud)"
-                  onChange={(e) => setSenderAddress(e.target.value)}
+                  value={replyTo}
+                  placeholder="Optional Reply-To address (e.g. support@yourdomain.com)"
+                  onChange={(e) => setReplyTo(e.target.value)}
                   className="min-w-0 flex-1 bg-transparent text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
                 />
               </div>

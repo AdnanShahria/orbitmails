@@ -29,7 +29,7 @@ export class MailgunAdapter implements ProviderAdapter<MailgunCredentials> {
 			});
 		}
 
-		const domain = credentials.domain?.trim() || getEmailAddress(message.from).split("@")[1];
+		const domain = credentials.domain?.trim() || getEmailAddress(message.from).split("@")[1] || "mg.orbitsaas.cloud";
 		if (!domain) {
 			throw new ProviderError({
 				message: "Mailgun domain could not be determined from credentials or sender address",

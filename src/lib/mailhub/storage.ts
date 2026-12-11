@@ -100,10 +100,10 @@ export const DEFAULT_MAILHUB_STATE: MailHubState = {
 		},
 		{
 			id: "cred_zepto_backup",
-			provider: "zepto",
-			label: "Zoho ZeptoMail Transactional",
+			provider: "zeptomail",
+			label: "Zoho ZeptoMail Pay-As-You-Go ($0.25/1k)",
 			dailyLimit: 10000,
-			costPerK: 0.2,
+			costPerK: 0.25,
 			enabled: false,
 			configured: false,
 			apiKeyMasked: undefined,
@@ -225,18 +225,18 @@ export const DEFAULT_MAILHUB_STATE: MailHubState = {
 export const CLEAN_PRODUCTION_MAILHUB_STATE: MailHubState = {
 	providers: [
 		{
-			id: "cred_cloudflare_main",
-			provider: "cloudflare",
-			label: "Cloudflare Native Email",
-			dailyLimit: 10000,
+			id: "cred_sendpulse_main",
+			provider: "sendpulse",
+			label: "SendPulse Free Tier (400/day)",
+			dailyLimit: 400,
 			costPerK: 0,
 			enabled: true,
-			configured: true,
+			configured: false,
 		},
 		{
 			id: "cred_brevo_main",
 			provider: "brevo",
-			label: "Brevo Shared Primary (300/day free limit)",
+			label: "Brevo Free Tier (300/day)",
 			dailyLimit: 300,
 			costPerK: 0,
 			enabled: true,
@@ -245,19 +245,19 @@ export const CLEAN_PRODUCTION_MAILHUB_STATE: MailHubState = {
 		{
 			id: "cred_resend_main",
 			provider: "resend",
-			label: "Resend Tier 1 Failover (100/day limit)",
+			label: "Resend Free Tier (100/day)",
 			dailyLimit: 100,
 			costPerK: 0,
 			enabled: true,
 			configured: false,
 		},
 		{
-			id: "cred_sendpulse_main",
-			provider: "sendpulse",
-			label: "SendPulse SMTP API",
-			dailyLimit: 500,
-			costPerK: 0,
-			enabled: true,
+			id: "cred_zepto_backup",
+			provider: "zeptomail",
+			label: "Zoho ZeptoMail Pay-As-You-Go ($0.25/1k)",
+			dailyLimit: 10000,
+			costPerK: 0.25,
+			enabled: false,
 			configured: false,
 		},
 		{
@@ -271,11 +271,11 @@ export const CLEAN_PRODUCTION_MAILHUB_STATE: MailHubState = {
 			region: "us-east-1",
 		},
 		{
-			id: "cred_zepto_backup",
-			provider: "zepto",
-			label: "Zoho ZeptoMail Transactional",
+			id: "cred_cloudflare_main",
+			provider: "cloudflare",
+			label: "Cloudflare Native Email (Opt-In)",
 			dailyLimit: 10000,
-			costPerK: 0.2,
+			costPerK: 0,
 			enabled: false,
 			configured: false,
 		},
@@ -287,7 +287,7 @@ export const CLEAN_PRODUCTION_MAILHUB_STATE: MailHubState = {
 			slug: "fashion-doniya",
 			description: "Fashion Doniya e-commerce transactional & notification routing",
 			status: "active",
-			providerOrder: ["cred_cloudflare_main", "cred_brevo_main", "cred_resend_main", "cred_sendpulse_main", "cred_ses_backup"],
+			providerOrder: ["cred_sendpulse_main", "cred_brevo_main", "cred_resend_main", "cred_zepto_backup", "cred_ses_backup"],
 			createdAt: "2026-11-01T00:00:00.000Z",
 			updatedAt: "2026-11-01T00:00:00.000Z",
 		},
@@ -297,21 +297,21 @@ export const CLEAN_PRODUCTION_MAILHUB_STATE: MailHubState = {
 			slug: "production",
 			description: "Primary MailHub transactional delivery & routing",
 			status: "active",
-			providerOrder: ["cred_cloudflare_main", "cred_brevo_main", "cred_resend_main", "cred_sendpulse_main", "cred_ses_backup"],
+			providerOrder: ["cred_sendpulse_main", "cred_brevo_main", "cred_resend_main", "cred_zepto_backup", "cred_ses_backup"],
 			createdAt: "2026-11-01T00:00:00.000Z",
 			updatedAt: "2026-11-01T00:00:00.000Z",
 		},
 	],
 	allocations: [
-		{ projectId: "proj_fashion-doniya", providerId: "cred_cloudflare_main", dailySlice: 5000, priority: 1, usedToday: 0 },
+		{ projectId: "proj_fashion-doniya", providerId: "cred_sendpulse_main", dailySlice: 200, priority: 1, usedToday: 0 },
 		{ projectId: "proj_fashion-doniya", providerId: "cred_brevo_main", dailySlice: 150, priority: 2, usedToday: 0 },
 		{ projectId: "proj_fashion-doniya", providerId: "cred_resend_main", dailySlice: 50, priority: 3, usedToday: 0 },
-		{ projectId: "proj_fashion-doniya", providerId: "cred_sendpulse_main", dailySlice: 250, priority: 4, usedToday: 0 },
+		{ projectId: "proj_fashion-doniya", providerId: "cred_zepto_backup", dailySlice: 5000, priority: 4, usedToday: 0 },
 		{ projectId: "proj_fashion-doniya", providerId: "cred_ses_backup", dailySlice: 0, priority: 5, usedToday: 0 },
-		{ projectId: "proj_production", providerId: "cred_cloudflare_main", dailySlice: 5000, priority: 1, usedToday: 0 },
+		{ projectId: "proj_production", providerId: "cred_sendpulse_main", dailySlice: 200, priority: 1, usedToday: 0 },
 		{ projectId: "proj_production", providerId: "cred_brevo_main", dailySlice: 150, priority: 2, usedToday: 0 },
 		{ projectId: "proj_production", providerId: "cred_resend_main", dailySlice: 50, priority: 3, usedToday: 0 },
-		{ projectId: "proj_production", providerId: "cred_sendpulse_main", dailySlice: 250, priority: 4, usedToday: 0 },
+		{ projectId: "proj_production", providerId: "cred_zepto_backup", dailySlice: 5000, priority: 4, usedToday: 0 },
 		{ projectId: "proj_production", providerId: "cred_ses_backup", dailySlice: 10000, priority: 5, usedToday: 0 },
 	],
 	keys: [
@@ -352,10 +352,41 @@ function isTestEnvironment(): boolean {
 }
 
 const KV_STATE_KEY = "mailhub:state:v1";
+const MAILHUB_STATE_TTL_MS = 30_000;
 
-// In-memory memory singleton for fast local dev & edge caching
+const FREE_FIRST_PROVIDER_PRIORITY: Record<string, number> = {
+	sendpulse: 1,
+	brevo: 2,
+	resend: 3,
+	zeptomail: 4,
+	zepto: 4,
+	ses: 5,
+	mailgun: 6,
+	cloudflare: 7,
+};
+
+function sortProvidersFreeFirst(providers: MailHubProviderConfig[]): string[] {
+	return providers
+		.filter((p) => p.enabled)
+		.slice()
+		.sort(
+			(a, b) =>
+				(FREE_FIRST_PROVIDER_PRIORITY[a.provider.toLowerCase()] ?? 99) -
+				(FREE_FIRST_PROVIDER_PRIORITY[b.provider.toLowerCase()] ?? 99),
+		)
+		.map((p) => p.id);
+}
+
+// Isolate TTL cache keyed by D1/DB instance + singleton fallback for env without DB
+const dbStateCache = new WeakMap<object, { state: MailHubState; expiresAt: number }>();
 let inMemoryState: MailHubState | null = null;
 let hasEnsuredStateTable = false;
+
+export function invalidateMailHubStateCache(env?: MailHubEnv): void {
+	if (env?.DB && typeof env.DB === "object") {
+		dbStateCache.delete(env.DB);
+	}
+}
 
 function normalizeSlugKey(val: string): string {
 	return val.trim().toLowerCase().replace(/^proj_/, "").replace(/[-_]/g, "");
@@ -383,6 +414,13 @@ async function ensureMailHubStateTable(env: MailHubEnv): Promise<void> {
  * Load MailHub state with fallbacks across D1 SQL, Cloudflare KV, and In-Memory state.
  */
 export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
+	if (env.DB && typeof env.DB === "object") {
+		const cached = dbStateCache.get(env.DB);
+		if (cached && Date.now() < cached.expiresAt) {
+			return cached.state;
+		}
+	}
+
 	const baseSeed = isTestEnvironment() ? DEFAULT_MAILHUB_STATE : CLEAN_PRODUCTION_MAILHUB_STATE;
 	let state: MailHubState = inMemoryState || JSON.parse(JSON.stringify(baseSeed));
 
@@ -416,20 +454,8 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 		}
 	}
 
-	// 3. In non-test mode, ensure canonical Cloudflare provider & Fashion Doniya exist and reconcile with D1 MailHub tables
+	// 3. In non-test mode, ensure Fashion Doniya exists and reconcile with D1 MailHub tables
 	if (!isTestEnvironment()) {
-		if (!state.providers.some((p) => p.id === "cred_cloudflare_main" || p.provider === "cloudflare")) {
-			state.providers.unshift({
-				id: "cred_cloudflare_main",
-				provider: "cloudflare",
-				label: "Cloudflare Native Email",
-				dailyLimit: 10000,
-				costPerK: 0,
-				enabled: true,
-				configured: true,
-			});
-		}
-
 		const hasFashionDoniya = state.projects.some(
 			(p) => normalizeSlugKey(p.slug || p.id) === "fashiondoniya"
 		);
@@ -440,16 +466,16 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 				slug: "fashion-doniya",
 				description: "Fashion Doniya e-commerce transactional & notification routing",
 				status: "active",
-				providerOrder: ["cred_cloudflare_main", "cred_brevo_main", "cred_resend_main", "cred_sendpulse_main", "cred_ses_backup"],
+				providerOrder: ["cred_sendpulse_main", "cred_brevo_main", "cred_resend_main", "cred_zepto_backup", "cred_ses_backup"],
 				createdAt: "2026-11-01T00:00:00.000Z",
 				updatedAt: "2026-11-01T00:00:00.000Z",
 			};
 			state.projects.unshift(fdProject);
 			state.allocations.push(
-				{ projectId: "proj_fashion-doniya", providerId: "cred_cloudflare_main", dailySlice: 5000, priority: 1, usedToday: 0 },
+				{ projectId: "proj_fashion-doniya", providerId: "cred_sendpulse_main", dailySlice: 200, priority: 1, usedToday: 0 },
 				{ projectId: "proj_fashion-doniya", providerId: "cred_brevo_main", dailySlice: 150, priority: 2, usedToday: 0 },
 				{ projectId: "proj_fashion-doniya", providerId: "cred_resend_main", dailySlice: 50, priority: 3, usedToday: 0 },
-				{ projectId: "proj_fashion-doniya", providerId: "cred_sendpulse_main", dailySlice: 250, priority: 4, usedToday: 0 },
+				{ projectId: "proj_fashion-doniya", providerId: "cred_zepto_backup", dailySlice: 5000, priority: 4, usedToday: 0 },
 				{ projectId: "proj_fashion-doniya", providerId: "cred_ses_backup", dailySlice: 0, priority: 5, usedToday: 0 },
 			);
 			state.keys.push({
@@ -573,7 +599,6 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 							if (parsedCreds.secretAccessKey) (existing as any).secretKey = parsedCreds.secretAccessKey;
 							if (parsedCreds.region) existing.region = parsedCreds.region;
 							if (parsedCreds.bounceAddress) existing.bounceAddress = parsedCreds.bounceAddress;
-							if (providerType === "cloudflare") existing.configured = true;
 						} else {
 							state.providers.push({
 								id: credId,
@@ -582,7 +607,7 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 								dailyLimit: Number(c.daily_limit ?? 10000),
 								costPerK: Number(c.cost_per_k ?? 0),
 								enabled: Boolean(c.enabled ?? 1),
-								configured: Boolean(rawKey || providerType === "cloudflare"),
+								configured: Boolean(rawKey),
 								...(rawKey ? { apiKeyEnc: rawKey, apiKeyMasked: maskKeyValue(rawKey) } : {}),
 								...(parsedCreds.region ? { region: parsedCreds.region } : {}),
 								...(parsedCreds.bounceAddress ? { bounceAddress: parsedCreds.bounceAddress } : {}),
@@ -752,12 +777,37 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 			state.providers.push({
 				id: "cred_sendpulse_main",
 				provider: "sendpulse",
-				label: "SendPulse SMTP API",
-				dailyLimit: 500,
+				label: "SendPulse Free Tier (400/day)",
+				dailyLimit: 400,
 				costPerK: 0,
 				enabled: true,
 				configured: true,
 				apiKeyMasked: maskKeyValue(sendpulseEnvKey),
+			});
+		}
+
+		const zeptoEnvKey = String(
+			envAny.ZEPTOMAIL_TOKEN ||
+				envAny.ZEPTOMAIL_API_KEY ||
+				envAny.ZEPTO_API_KEY ||
+				processEnv.ZEPTOMAIL_TOKEN ||
+				processEnv.ZEPTOMAIL_API_KEY ||
+				processEnv.ZEPTO_API_KEY ||
+				"",
+		).trim();
+		if (
+			zeptoEnvKey &&
+			!state.providers.some((p) => p.id === "cred_zepto_backup" || p.provider.toLowerCase() === "zepto" || p.provider.toLowerCase() === "zeptomail")
+		) {
+			state.providers.push({
+				id: "cred_zepto_backup",
+				provider: "zeptomail",
+				label: "Zoho ZeptoMail Pay-As-You-Go ($0.25/1k)",
+				dailyLimit: 10000,
+				costPerK: 0.25,
+				enabled: true,
+				configured: true,
+				apiKeyMasked: maskKeyValue(zeptoEnvKey),
 			});
 		}
 
@@ -780,8 +830,12 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 					prov.configured = true;
 					if (sendpulseEnvKey && !prov.apiKeyMasked) prov.apiKeyMasked = maskKeyValue(sendpulseEnvKey);
 				}
-			} else if ((pType === "zepto" || pType === "zeptomail") && (envAny.ZEPTOMAIL_API_KEY || envAny.ZEPTO_API_KEY || prov.apiKeyEnc)) {
-				prov.configured = true;
+			} else if (pType === "zepto" || pType === "zeptomail") {
+				if (zeptoEnvKey || prov.apiKeyEnc) {
+					prov.configured = true;
+					prov.enabled = true;
+					if (zeptoEnvKey && !prov.apiKeyMasked) prov.apiKeyMasked = maskKeyValue(zeptoEnvKey);
+				}
 			} else if (pType === "ses" && ((envAny.AWS_ACCESS_KEY_ID && envAny.AWS_SECRET_ACCESS_KEY) || prov.apiKeyEnc)) {
 				prov.configured = true;
 			} else if (pType === "cloudflare") {
@@ -842,17 +896,14 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 						.map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
 						.join(" ") || "Project";
 
-					const providerOrder = state.providers
-						.filter((p) => p.enabled)
-						.sort((a, b) => (a.provider === "cloudflare" ? -1 : 0) - (b.provider === "cloudflare" ? -1 : 0))
-						.map((p) => p.id);
+					const providerOrder = sortProvidersFreeFirst(state.providers);
 					const newProject: MailHubProject = {
 						id: expectedId,
 						name: displayName,
 						slug: cleanSlug,
 						description: `${displayName} Transactional Mail`,
 						status: "active",
-						providerOrder: providerOrder.length > 0 ? providerOrder : ["cred_brevo_main", "cred_resend_main", "cred_ses_backup"],
+						providerOrder: providerOrder.length > 0 ? providerOrder : ["cred_sendpulse_main", "cred_brevo_main", "cred_resend_main", "cred_zepto_backup"],
 						createdAt: new Date().toISOString(),
 						updatedAt: new Date().toISOString(),
 					};
@@ -913,6 +964,9 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 	}
 
 	inMemoryState = state;
+	if (env.DB && typeof env.DB === "object") {
+		dbStateCache.set(env.DB, { state, expiresAt: Date.now() + MAILHUB_STATE_TTL_MS });
+	}
 	return state;
 }
 
@@ -920,6 +974,7 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
  * Save MailHub state to D1 SQL, Cloudflare KV, and memory cache.
  */
 export async function saveMailHubState(env: MailHubEnv, state: MailHubState): Promise<void> {
+	invalidateMailHubStateCache(env);
 	inMemoryState = state;
 
 	// 1. Persist to Cloudflare KV if bound
@@ -1024,6 +1079,7 @@ export async function updateProviderSlices(
 		await syncAllocationRowToD1(env, s.projectId, providerId, normalizedSlice, priority);
 	}
 
+	invalidateMailHubStateCache(env);
 	await saveMailHubState(env, state);
 	return { success: true, totalAllocated, limit: provider.dailyLimit };
 }
@@ -1055,6 +1111,7 @@ export async function updateProjectFallbackOrder(
 		}
 	}
 
+	invalidateMailHubStateCache(env);
 	await saveMailHubState(env, state);
 	return { success: true };
 }
@@ -1075,10 +1132,7 @@ export async function createProject(
 		throw new Error(`A project with slug "${cleanSlug}" already exists.`);
 	}
 
-	const providerOrder = state.providers
-		.filter((p) => p.enabled)
-		.sort((a, b) => (a.provider === "cloudflare" ? -1 : 0) - (b.provider === "cloudflare" ? -1 : 0))
-		.map((p) => p.id);
+	const providerOrder = sortProvidersFreeFirst(state.providers);
 	const nowIso = new Date().toISOString();
 
 	const project: MailHubProject = {
@@ -1149,6 +1203,7 @@ export async function createProject(
 		}
 	}
 
+	invalidateMailHubStateCache(env);
 	await saveMailHubState(env, state);
 
 	return { project, key: keyGen.fullKey };
@@ -1196,6 +1251,7 @@ export async function createRoutingKey(
 		}
 	}
 
+	invalidateMailHubStateCache(env);
 	await saveMailHubState(env, state);
 
 	return { routingKey, fullKey: keyGen.fullKey };
@@ -1221,6 +1277,7 @@ export async function revokeRoutingKey(env: MailHubEnv, keyId: string): Promise<
 		}
 	}
 
+	invalidateMailHubStateCache(env);
 	await saveMailHubState(env, state);
 	return true;
 }
@@ -1299,6 +1356,7 @@ export async function updateProviderConfig(
 		}
 	}
 
+	invalidateMailHubStateCache(env);
 	await saveMailHubState(env, state);
 	return provider;
 }

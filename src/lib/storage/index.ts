@@ -13,6 +13,9 @@ export function withStorage(env: CloudflareEnv): CloudflareEnv {
 	if (proxies.has(env)) return env;
 	const cached = wrapped.get(env);
 	if (cached) return cached;
+	if (!env.B2_KEY_ID && !env.B2_APPLICATION_KEY && !env.B2_BUCKET && !env.B2_ENDPOINT && !env.S3_BUCKET) {
+		return env;
+	}
 	const config = getObjectStorageConfig(env);
 	if (!config) return env;
 	const bucket = openB2Bucket(config);

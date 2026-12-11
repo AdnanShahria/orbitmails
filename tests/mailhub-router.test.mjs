@@ -32,6 +32,7 @@ const {
 	calculateFailurePenalty,
 	buildCandidateProviders,
 	selectOptimalProvider,
+	getRealtimeQuotaUsage,
 	getQuotaKey,
 	getCircuitBreakerKey,
 	COST_TIER_WEIGHTS,
@@ -376,4 +377,70 @@ test("Real-Time KV and Durable Object Key Formatting", () => {
 
 	const cbKey = getCircuitBreakerKey("cred_brevo_main");
 	assert.equal(cbKey, "cb:cred_brevo_main");
+});
+
+test("Free-First Env Fallback Waterfall: SendPulse 400 -> Brevo 300 -> Resend 100 -> ZeptoMail PAYG", async () => {
+	const env = {
+		SENDPULSE_API_KEY: "sp_key_test",
+		BREVO_API_KEY: "brevo_key_test",
+		RESEND_API_KEY: "resend_key_test",
+		ZEPTOMAIL_TOKEN: "zepto_token_test",
+		CF_ACCOUNT_ID: "cf_acc",
+		CF_TOKEN: "cf_tok",
+	};
+	const dateBucket = "2026-11-02";
+
+	const candidates = await buildCandidateProviders("proj_unregistered_free_test", dateBucket, env, {
+		usageOverride: {
+			"proj_unregistered_free_test:cred_sendpulse_default:2026-11-02": 0,
+			"proj_unregistered_free_test:cred_brevo_default:2026-11-02": 0,
+			"proj_unregistered_free_test:cred_resend_default:2026-11-02": 0,
+			"proj_unregistered_free_test:cred_zepto_default:2026-11-02": 0,
+		},
+	});
+
+	assert.deepEqual(
+		candidates.map((c) => c.provider),
+		["sendpulse", "brevo", "resend", "zeptomail"],
+		"Waterfall must strictly prioritize SendPulse -> Brevo -> Resend -> ZeptoMail PAYG (never cloudflare)",
+	);
+	assert.equal(candidates[0].dailySlice, 400);
+	assert.equal(candidates[1].dailySlice, 300);
+	assert.equal(candidates[2].dailySlice, 100);
+	assert.equal(candidates[3].dailySlice, 10000);
+	assert.equal(candidates[3].costTier, "paid");
+});
+
+test("getRealtimeQuotaUsage queries env.QUOTA_COORDINATOR via RPC before KV/D1", async () => {
+	let rpcArgs = null;
+	let dbQueried = false;
+	const env = {
+		QUOTA_COORDINATOR: {
+			getByName: (name) => {
+				assert.equal(name, "global");
+				return {
+					peekQuota: async (projectId, providerCredId, sliceLimit, dateBucket) => {
+						rpcArgs = { projectId, providerCredId, sliceLimit, dateBucket };
+						return { currentUsed: 42 };
+					},
+				};
+			},
+		},
+		DB: {
+			prepare: () => {
+				dbQueried = true;
+				throw new Error("Should not hit D1 when QUOTA_COORDINATOR succeeds");
+			},
+		},
+	};
+
+	const used = await getRealtimeQuotaUsage("proj_aurelia", "cred_sendpulse_main", "2026-11-02", env);
+	assert.equal(used, 42);
+	assert.deepEqual(rpcArgs, {
+		projectId: "proj_aurelia",
+		providerCredId: "cred_sendpulse_main",
+		sliceLimit: 0,
+		dateBucket: "2026-11-02",
+	});
+	assert.equal(dbQueried, false);
 });

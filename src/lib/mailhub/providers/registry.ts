@@ -29,16 +29,23 @@ const adapters: Record<MailHubProviderType, ProviderAdapter> = {
 	cloudflare: new CloudflareEmailAdapter(),
 };
 
+function normalizeProviderName(provider: MailHubProviderType | string): MailHubProviderType {
+	const lower = String(provider || "").toLowerCase();
+	if (lower === "zepto") return "zeptomail";
+	return lower as MailHubProviderType;
+}
+
 /**
  * Returns the ProviderAdapter instance for the given provider type.
  */
 export function getProviderAdapter(provider: MailHubProviderType): ProviderAdapter {
-	const adapter = adapters[provider];
+	const normalized = normalizeProviderName(provider);
+	const adapter = adapters[normalized];
 	if (!adapter) {
 		throw new ProviderError({
 			message: `Unsupported or unknown outbound email provider: "${provider}"`,
 			code: "INVALID_PAYLOAD",
-			provider: (provider as MailHubProviderType) || "cloudflare",
+			provider: normalized || "cloudflare",
 		});
 	}
 	return adapter;
@@ -48,7 +55,7 @@ export function getProviderAdapter(provider: MailHubProviderType): ProviderAdapt
  * Validates whether a string is a recognized MailHub provider type.
  */
 export function isSupportedProvider(provider: string): provider is MailHubProviderType {
-	return provider in adapters;
+	return normalizeProviderName(provider) in adapters;
 }
 
 /**
@@ -64,7 +71,8 @@ export async function sendWithAdapter(
 	options?: ProviderSendOptions,
 	env?: any,
 ): Promise<ProviderSendResult> {
-	const adapter = getProviderAdapter(provider);
+	const normalized = normalizeProviderName(provider);
+	const adapter = getProviderAdapter(normalized);
 
 	// Decrypt any encrypted fields in credentials using master secret
 	const masterSecret = resolveMasterEncryptionSecret(env);
@@ -73,6 +81,6 @@ export async function sendWithAdapter(
 	try {
 		return await adapter.send(decryptedCredentials, message, options, env);
 	} catch (err) {
-		throw wrapAsProviderError(err, provider);
+		throw wrapAsProviderError(err, normalized);
 	}
 }

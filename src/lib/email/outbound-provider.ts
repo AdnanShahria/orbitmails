@@ -53,30 +53,70 @@ export async function getOutboundProviderConfig(env: CloudflareEnv, fromAddress:
 	const envAny = env as unknown as Record<string, any>;
 	const procEnv: Record<string, string | undefined> =
 		typeof process !== "undefined" && process.env ? process.env : {};
-	const hasCloudflareSender = Boolean(
-		(envAny.EMAIL && typeof envAny.EMAIL.send === "function") ||
-			((envAny.CF_ACCOUNT_ID || procEnv.CF_ACCOUNT_ID) && (envAny.CF_TOKEN || procEnv.CF_TOKEN)),
-	);
+	const hasCloudflareBinding = Boolean(envAny.EMAIL && typeof envAny.EMAIL.send === "function");
 
 	const hostname = getEmailAddress(fromAddress).split("@")[1]?.toLowerCase();
 	const [domain] = hostname
 		? await getDb(env).select({ provider: domains.sendingProvider }).from(domains).where(eq(domains.hostname, hostname)).limit(1)
 		: [];
 
-	if (domain?.provider === "cloudflare") {
+	if (domain?.provider === "cloudflare" && hasCloudflareBinding) {
 		return { provider: "cloudflare" };
 	}
 	if (domain?.provider === "resend") return { provider: "resend", apiKey: await getResendApiKey(env) };
 	if (domain?.provider === "ses") return { provider: "ses", config: await requireAwsConfig(env) };
 
-	if (hasCloudflareSender) {
+	if (hasCloudflareBinding) {
 		return { provider: "cloudflare" };
 	}
 
-	const brevoApiKey = envAny.BREVO_API_KEY?.trim() || procEnv.BREVO_API_KEY?.trim();
-	const zeptoApiKey = envAny.ZEPTOMAIL_API_KEY?.trim() || envAny.ZEPTO_API_KEY?.trim() || procEnv.ZEPTOMAIL_API_KEY?.trim() || procEnv.ZEPTO_API_KEY?.trim();
+	const zeptoApiKey =
+		envAny.ZEPTOMAIL_TOKEN?.trim() ||
+		envAny.ZEPTOMAIL_API_KEY?.trim() ||
+		envAny.ZEPTO_API_KEY?.trim() ||
+		procEnv.ZEPTOMAIL_TOKEN?.trim() ||
+		procEnv.ZEPTOMAIL_API_KEY?.trim() ||
+		procEnv.ZEPTO_API_KEY?.trim();
 	const zeptoBounceAddress = envAny.ZEPTOMAIL_BOUNCE_ADDRESS?.trim() || procEnv.ZEPTOMAIL_BOUNCE_ADDRESS?.trim();
 
+	const fallbacks = await resolveConfiguredMailHubFallbacks(env);
+	if (fallbacks.length > 0) {
+		const primary = fallbacks[0];
+		if (primary.provider === "sendpulse") {
+			return { provider: "sendpulse", apiKey: primary.credentials.apiKey };
+		}
+		if (primary.provider === "brevo") {
+			return {
+				provider: "brevo_zepto",
+				brevoApiKey: primary.credentials.apiKey || "",
+				zeptoApiKey: zeptoApiKey || undefined,
+				zeptoBounceAddress: zeptoBounceAddress || undefined,
+			};
+		}
+		if (primary.provider === "resend") {
+			return { provider: "resend", apiKey: primary.credentials.apiKey };
+		}
+		if (primary.provider === "zeptomail") {
+			return {
+				provider: "zeptomail",
+				sendMailToken: primary.credentials.sendMailToken,
+				bounceAddress: primary.credentials.bounceAddress,
+			};
+		}
+		if (primary.provider === "mailgun") {
+			return {
+				provider: "mailgun",
+				apiKey: primary.credentials.apiKey,
+				domain: primary.credentials.domain || "",
+				region: primary.credentials.region,
+			};
+		}
+		if (primary.provider === "ses") {
+			return { provider: "ses", config: primary.credentials as any };
+		}
+	}
+
+	const brevoApiKey = envAny.BREVO_API_KEY?.trim() || procEnv.BREVO_API_KEY?.trim();
 	if (brevoApiKey || zeptoApiKey) {
 		return {
 			provider: "brevo_zepto",
@@ -86,11 +126,7 @@ export async function getOutboundProviderConfig(env: CloudflareEnv, fromAddress:
 		};
 	}
 
-	const fallbacks = await resolveConfiguredMailHubFallbacks(env);
-	if (fallbacks.length > 0) {
-		return { provider: "cloudflare" };
-	}
-	throw new Error(`Sending is not set up for ${hostname ?? "this domain"}. Choose a sending provider on the Domains page or configure Cloudflare Email Service.`);
+	throw new Error(`Sending is not set up for ${hostname ?? "this domain"}. Choose a sending provider on the Domains page or configure a free-tier MailHub provider (SendPulse, Brevo, Resend, or ZeptoMail).`);
 }
 
 type FallbackCandidate = {
@@ -99,9 +135,9 @@ type FallbackCandidate = {
 };
 
 const FALLBACK_PROVIDER_ORDER: Array<FallbackCandidate["provider"]> = [
+	"sendpulse",
 	"brevo",
 	"resend",
-	"sendpulse",
 	"zeptomail",
 	"mailgun",
 	"ses",
@@ -144,7 +180,13 @@ export async function resolveConfiguredMailHubFallbacks(env: CloudflareEnv): Pro
 	if (sendpulseKey) register("sendpulse", { apiKey: sendpulseKey });
 
 	const zeptoKey = String(
-		envAny.ZEPTOMAIL_API_KEY || envAny.ZEPTO_API_KEY || procEnv.ZEPTOMAIL_API_KEY || procEnv.ZEPTO_API_KEY || "",
+		envAny.ZEPTOMAIL_TOKEN ||
+			envAny.ZEPTOMAIL_API_KEY ||
+			envAny.ZEPTO_API_KEY ||
+			procEnv.ZEPTOMAIL_TOKEN ||
+			procEnv.ZEPTOMAIL_API_KEY ||
+			procEnv.ZEPTO_API_KEY ||
+			"",
 	).trim();
 	if (zeptoKey) {
 		register("zeptomail", {
@@ -301,7 +343,7 @@ function isSenderRejectionError(error: unknown): boolean {
 	);
 }
 
-const DEFAULT_FAILOVER_HOLD_MS = 1000;
+const DEFAULT_FAILOVER_HOLD_MS = 150;
 
 function sleepHold(ms: number): Promise<void> {
 	if (ms <= 0) return Promise.resolve();
@@ -481,6 +523,40 @@ export async function sendThroughProvider(
 			}
 		}
 		throw new Error("Neither Brevo nor ZeptoMail API keys are configured for sending.");
+	}
+
+	if (config.provider === "sendpulse") {
+		try {
+			const result = await sendWithAdapter("sendpulse", { apiKey: config.apiKey }, message, { idempotencyKey }, env);
+			return { messageId: result.messageId };
+		} catch (sendpulseError) {
+			if (shouldFailover(sendpulseError)) {
+				const holdMs = shouldHoldBeforeFailover(sendpulseError) ? DEFAULT_FAILOVER_HOLD_MS : 0;
+				const fallbackResult = await tryMailHubFallbacks(env, message, idempotencyKey, ["sendpulse"], holdMs);
+				if (fallbackResult) return fallbackResult;
+			}
+			throw sendpulseError;
+		}
+	}
+
+	if (config.provider === "zeptomail") {
+		try {
+			const result = await sendWithAdapter(
+				"zeptomail",
+				{ sendMailToken: config.sendMailToken, bounceAddress: config.bounceAddress },
+				message,
+				{ idempotencyKey },
+				env,
+			);
+			return { messageId: result.messageId };
+		} catch (zeptoError) {
+			if (shouldFailover(zeptoError)) {
+				const holdMs = shouldHoldBeforeFailover(zeptoError) ? DEFAULT_FAILOVER_HOLD_MS : 0;
+				const fallbackResult = await tryMailHubFallbacks(env, message, idempotencyKey, ["zeptomail"], holdMs);
+				if (fallbackResult) return fallbackResult;
+			}
+			throw zeptoError;
+		}
 	}
 
 	if (config.provider === "resend") {

@@ -4,7 +4,9 @@ export type SendingProvider = "none" | "cloudflare" | "resend" | "ses" | "mailgu
 
 export type OutboundProviderConfig =
 	| { provider: "cloudflare" }
+	| { provider: "sendpulse"; apiKey: string }
 	| { provider: "resend"; apiKey: string }
+	| { provider: "zeptomail"; sendMailToken: string; bounceAddress?: string }
 	| { provider: "ses"; config: AwsConfig }
 	| { provider: "mailgun"; apiKey: string; domain: string; region?: "us" | "eu" }
 	| { provider: "brevo_zepto"; brevoApiKey: string; zeptoApiKey?: string; zeptoBounceAddress?: string };

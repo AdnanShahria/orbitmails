@@ -8,9 +8,27 @@ import type { LicenseEntitlements, LicensePlan, LicenseStatus, PaymugLicenseActi
 import { hashLicenseKey, normalizeLicensePlan, parseFeatures } from "./utils";
 
 const LICENSE_SETTINGS_ID = "default";
+const ENTITLEMENTS_CACHE_TTL_MS = 60_000;
+const entitlementsCache = new WeakMap<object, { value: LicenseEntitlements; expiresAt: number }>();
+let fallbackEntitlementsCache: { value: LicenseEntitlements; expiresAt: number } | null = null;
+
+export function invalidateLicenseCache(env: CloudflareEnv) {
+	if (typeof env.DB === "object" && env.DB !== null) {
+		entitlementsCache.delete(env.DB);
+	} else {
+		fallbackEntitlementsCache = null;
+	}
+}
 
 async function getOrCreateLicenseSettings(env: CloudflareEnv) {
 	const db = getDb(env);
+	const [existing] = await db
+		.select()
+		.from(licenseSettings)
+		.where(eq(licenseSettings.id, LICENSE_SETTINGS_ID))
+		.limit(1);
+	if (existing) return existing;
+
 	await db
 		.insert(licenseSettings)
 		.values({ id: LICENSE_SETTINGS_ID, instanceId: crypto.randomUUID() })
@@ -44,12 +62,19 @@ export async function getLicenseStatus(env: CloudflareEnv): Promise<LicenseStatu
 }
 
 export async function getLicenseEntitlements(env: CloudflareEnv): Promise<LicenseEntitlements> {
+	const now = Date.now();
+	const dbKey = typeof env.DB === "object" && env.DB !== null ? env.DB : null;
+	const cached = dbKey ? entitlementsCache.get(dbKey) : fallbackEntitlementsCache;
+	if (cached && now < cached.expiresAt) {
+		return cached.value;
+	}
+
 	try {
 		const status = await getLicenseStatus(env);
 		// Pro adds accounts up to its seat limit; Team is unlimited and also unlocks shared mailboxes.
 		const isTeam = status.active && status.plan === "team";
 		const isPro = status.active && status.plan === "pro";
-		return {
+		const entitlements: LicenseEntitlements = {
 			plan: status.plan,
 			canCustomizeBranding: isTeam,
 			canManageAccounts: isPro || isTeam,
@@ -57,6 +82,10 @@ export async function getLicenseEntitlements(env: CloudflareEnv): Promise<Licens
 			accountSeatLimit: isPro ? status.seatLimit : null,
 			canForwardEmail: isTeam,
 		};
+		const entry = { value: entitlements, expiresAt: now + ENTITLEMENTS_CACHE_TTL_MS };
+		if (dbKey) entitlementsCache.set(dbKey, entry);
+		else fallbackEntitlementsCache = entry;
+		return entitlements;
 	} catch {
 		return { plan: "community", canCustomizeBranding: false, canManageAccounts: false, canShareMailboxes: false, accountSeatLimit: 1, canForwardEmail: false };
 	}
@@ -112,6 +141,7 @@ async function updateLicenseFromPaymug(
 				updatedAt: now,
 			})
 			.where(eq(licenseSettings.id, LICENSE_SETTINGS_ID));
+		invalidateLicenseCache(env);
 		return getLicenseStatus(env);
 	}
 
@@ -125,6 +155,7 @@ async function updateLicenseFromPaymug(
 				.update(licenseSettings)
 				.set({ state: result.state === "active" ? "invalid" : result.state, validatedAt: now, updatedAt: now })
 				.where(eq(licenseSettings.id, LICENSE_SETTINGS_ID));
+			invalidateLicenseCache(env);
 		}
 		throw new Error(result.state === "expired" ? "This license has expired" : "This license is not valid for this installation");
 	}
@@ -145,6 +176,7 @@ async function updateLicenseFromPaymug(
 		})
 		.where(eq(licenseSettings.id, LICENSE_SETTINGS_ID));
 
+	invalidateLicenseCache(env);
 	return getLicenseStatus(env);
 }
 

@@ -63,6 +63,21 @@ import type {
 const MAX_RECIPIENTS_PER_MESSAGE = 50;
 const MAX_INGESTION_BODY_SIZE = 40 * 1024 * 1024; // 40 MB
 
+function runInBackground(
+	ctx: ExecutionContext | undefined,
+	task: () => Promise<unknown>,
+): Promise<void> {
+	if (ctx && typeof ctx.waitUntil === "function") {
+		ctx.waitUntil(
+			task().catch((err) => {
+				console.warn("[MailHub Ingestion] Background task failed:", err);
+			}),
+		);
+		return Promise.resolve();
+	}
+	return task().then(() => undefined);
+}
+
 /**
  * Resolves an existing mailbox for the sender address, or automatically provisions
  * a transactional mailbox under the verified domain.
@@ -169,6 +184,7 @@ export async function sendSingleNormalizedMessage(
 	payload: NormalizedSendPayload,
 	auth: IngestionAuthResult,
 	origin: string,
+	ctx?: ExecutionContext,
 ): Promise<ResendSuccessResponse> {
 	// 1. Authorize sender domain
 	const authDomain = await authorizeDomainForProject(env, payload.from, auth);
@@ -200,7 +216,7 @@ export async function sendSingleNormalizedMessage(
 					sentAt: Date.now(),
 					diagnostics,
 				});
-				await flushBatchToD1([logEntry], env as any);
+				await runInBackground(ctx, () => flushBatchToD1([logEntry], env as any));
 			} catch {}
 		}
 		const error = new Error(authDomain.error);
@@ -344,6 +360,7 @@ export async function sendSingleNormalizedMessage(
 				message: outboundMessage,
 				candidates: effectiveCandidates.length > 0 ? effectiveCandidates : candidates,
 				dateBucket,
+				ctx,
 			});
 		} catch (sendErr: any) {
 			const elapsedMs = Math.max(1, Date.now() - dispatchStart);
@@ -395,7 +412,7 @@ export async function sendSingleNormalizedMessage(
 					sentAt: Date.now(),
 					diagnostics,
 				});
-				await flushBatchToD1([logEntry], env as any);
+				await runInBackground(ctx, () => flushBatchToD1([logEntry], env as any));
 			} catch {}
 
 			throw sendErr;
@@ -425,84 +442,87 @@ export async function sendSingleNormalizedMessage(
 			}
 
 			const messageRecordId = newId("msg");
-			const db = getDb(env);
 
-			// Record Sent copy into user's messages table in D1 when a mailbox row exists
-			if (mailboxId) {
+			// Archive Sent copy & record send log/diagnostics off the critical response path when ctx.waitUntil is available
+			const postSendTask = async () => {
+				if (mailboxId) {
+					try {
+						const db = getDb(env);
+						await db.insert(messages).values({
+							id: messageRecordId,
+							userId: authDomain.domain.userId,
+							mailboxId,
+							direction: "outbound",
+							providerMessageId: failoverResult.providerMessageId || failoverResult.messageId,
+							fromAddr: payload.from,
+							toAddr: payload.to.join(", "),
+							ccAddr: payload.cc.length > 0 ? payload.cc.join(", ") : null,
+							bccAddr: payload.bcc.length > 0 ? payload.bcc.join(", ") : null,
+							replyTo: payload.replyTo || null,
+							subject: payload.subject,
+							snippet: buildSnippet(payload.text ?? null, payload.html ?? null),
+							textBody: payload.text ?? null,
+							htmlBody: payload.html ?? null,
+							status: "sent",
+							read: true,
+							threadId: normalizeMessageId(failoverResult.messageId) || messageRecordId,
+							inReplyTo: payload.inReplyTo ? normalizeMessageId(payload.inReplyTo) : null,
+							references: payload.references
+								? Array.isArray(payload.references)
+									? payload.references.join(" ")
+									: payload.references
+								: null,
+							createdAt: new Date(),
+						});
+
+						if (payload.attachments && payload.attachments.length > 0 && env.BUCKET) {
+							await storeMessageAttachments(
+								env,
+								messageRecordId,
+								payload.attachments.map((att) => ({
+									filename: att.filename,
+									type: att.type,
+									content: att.content,
+									disposition: att.disposition,
+									contentId: att.contentId,
+								})),
+							).catch((err) => console.warn("[MailHub] Attachment storage skipped:", err));
+						}
+					} catch (dbErr) {
+						console.error("[MailHub Ingestion] Failed to record Sent copy in messages table:", dbErr);
+					}
+				}
+
 				try {
-					await db.insert(messages).values({
-						id: messageRecordId,
-						userId: authDomain.domain.userId,
-						mailboxId,
-						direction: "outbound",
-						providerMessageId: failoverResult.providerMessageId || failoverResult.messageId,
-						fromAddr: payload.from,
-						toAddr: payload.to.join(", "),
-						ccAddr: payload.cc.length > 0 ? payload.cc.join(", ") : null,
-						bccAddr: payload.bcc.length > 0 ? payload.bcc.join(", ") : null,
-						replyTo: payload.replyTo || null,
-						subject: payload.subject,
-						snippet: buildSnippet(payload.text ?? null, payload.html ?? null),
-						textBody: payload.text ?? null,
-						htmlBody: payload.html ?? null,
-						status: "sent",
-						read: true,
-						threadId: normalizeMessageId(failoverResult.messageId) || messageRecordId,
-						inReplyTo: payload.inReplyTo ? normalizeMessageId(payload.inReplyTo) : null,
-						references: payload.references
-							? Array.isArray(payload.references)
-								? payload.references.join(" ")
-								: payload.references
-							: null,
-						createdAt: new Date(),
+					const successDiagnostics = buildDeliveryDiagnostics({
+						deliveryId: failoverResult.deliveryId,
+						attempts: failoverResult.attempts,
+						fromAddress: outboundSender.from,
+						totalLatencyMs: failoverResult.latencyMs || 0,
+						stage: "delivered",
 					});
 
-					if (payload.attachments && payload.attachments.length > 0 && env.BUCKET) {
-						await storeMessageAttachments(
-							env,
-							messageRecordId,
-							payload.attachments.map((att) => ({
-								filename: att.filename,
-								type: att.type,
-								content: att.content,
-								disposition: att.disposition,
-								contentId: att.contentId,
-							})),
-						).catch((err) => console.warn("[MailHub] Attachment storage skipped:", err));
-					}
-				} catch (dbErr) {
-					console.error("[MailHub Ingestion] Failed to record Sent copy in messages table:", dbErr);
+					const logEntry = createSendLogEntry({
+						projectId: auth.projectId!,
+						providerCredId: failoverResult.providerCredId || "unknown",
+						provider: failoverResult.provider || "unknown",
+						toAddress: payload.to.join(", "),
+						subject: payload.subject,
+						htmlSnippet: payload.html ? payload.html.slice(0, 1500) : null,
+						textContent: payload.text ? payload.text.slice(0, 1000) : null,
+						status: "sent",
+						providerMessageId: failoverResult.providerMessageId || failoverResult.messageId,
+						latencyMs: failoverResult.latencyMs || 0,
+						sentAt: failoverResult.timestamp || Date.now(),
+						diagnostics: successDiagnostics,
+					});
+					await flushBatchToD1([logEntry], env as any);
+				} catch (logErr) {
+					console.error("[MailHub Ingestion] Failed to record send log:", logErr);
 				}
-			}
+			};
 
-			// Record send log in email_router_send_logs via createSendLogEntry & flushBatchToD1
-			try {
-				const successDiagnostics = buildDeliveryDiagnostics({
-					deliveryId: failoverResult.deliveryId,
-					attempts: failoverResult.attempts,
-					fromAddress: outboundSender.from,
-					totalLatencyMs: failoverResult.latencyMs || 0,
-					stage: "delivered",
-				});
-
-				const logEntry = createSendLogEntry({
-					projectId: auth.projectId,
-					providerCredId: failoverResult.providerCredId || "unknown",
-					provider: failoverResult.provider || "unknown",
-					toAddress: payload.to.join(", "),
-					subject: payload.subject,
-					htmlSnippet: payload.html ? payload.html.slice(0, 1500) : null,
-					textContent: payload.text ? payload.text.slice(0, 1000) : null,
-					status: "sent",
-					providerMessageId: failoverResult.providerMessageId || failoverResult.messageId,
-					latencyMs: failoverResult.latencyMs || 0,
-					sentAt: failoverResult.timestamp || Date.now(),
-					diagnostics: successDiagnostics,
-				});
-				await flushBatchToD1([logEntry], env as any);
-			} catch (logErr) {
-				console.error("[MailHub Ingestion] Failed to record send log:", logErr);
-			}
+			await runInBackground(ctx, postSendTask);
 
 			return {
 				id: failoverResult.messageId,
@@ -563,7 +583,7 @@ export async function sendSingleNormalizedMessage(
 				sentAt: Date.now(),
 				diagnostics,
 			});
-			await flushBatchToD1([logEntry], env as any);
+			await runInBackground(ctx, () => flushBatchToD1([logEntry], env as any));
 		} catch {}
 
 		const error = new Error(failureDetail);
@@ -697,7 +717,7 @@ export async function processIngestionRequest(
 				const normalized = normalizePayload(item);
 				const subPayloads = handleRecipientSplitting(normalized);
 				for (const sub of subPayloads) {
-					const res = await sendSingleNormalizedMessage(env, sub, auth, origin);
+					const res = await sendSingleNormalizedMessage(env, sub, auth, origin, ctx);
 					results.push(res);
 				}
 			}
@@ -783,7 +803,7 @@ export async function processIngestionRequest(
 		// If split into multiple chunks/messages, dispatch all and return the primary/first id
 		const results: ResendSuccessResponse[] = [];
 		for (const p of payloads) {
-			const res = await sendSingleNormalizedMessage(env, p, auth, origin);
+			const res = await sendSingleNormalizedMessage(env, p, auth, origin, ctx);
 			results.push(res);
 		}
 

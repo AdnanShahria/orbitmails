@@ -8,10 +8,26 @@ export const APP_SETTINGS_ID = "default";
 export const DEFAULT_APP_NAME = "Orbitmails";
 export const BRANDING_ICON_KEY = "branding/app-icon";
 
+const BRANDING_CACHE_TTL_MS = 60_000;
+const brandingCache = new WeakMap<object, { value: Branding; expiresAt: number }>();
+
+function invalidateBrandingCache(env: CloudflareEnv) {
+	if (typeof env.DB === "object" && env.DB !== null) {
+		brandingCache.delete(env.DB);
+	}
+}
+
 export async function getBranding(env: CloudflareEnv): Promise<Branding> {
 	const entitlements = await getLicenseEntitlements(env);
 	if (!entitlements.canCustomizeBranding) {
 		return { appName: DEFAULT_APP_NAME, hasCustomIcon: false, canCustomizeBranding: false };
+	}
+
+	const now = Date.now();
+	const dbKey = typeof env.DB === "object" && env.DB !== null ? env.DB : null;
+	const cached = dbKey ? brandingCache.get(dbKey) : undefined;
+	if (cached && now < cached.expiresAt) {
+		return cached.value;
 	}
 
 	try {
@@ -20,11 +36,15 @@ export async function getBranding(env: CloudflareEnv): Promise<Branding> {
 			.from(appSettings)
 			.where(eq(appSettings.id, APP_SETTINGS_ID))
 			.limit(1);
-		return {
+		const branding: Branding = {
 			appName: (!settings?.appName || settings.appName === "Orbitflare") ? DEFAULT_APP_NAME : settings.appName,
 			hasCustomIcon: !!settings?.iconKey,
 			canCustomizeBranding: true,
 		};
+		if (dbKey) {
+			brandingCache.set(dbKey, { value: branding, expiresAt: now + BRANDING_CACHE_TTL_MS });
+		}
+		return branding;
 	} catch {
 		return { appName: DEFAULT_APP_NAME, hasCustomIcon: false, canCustomizeBranding: true };
 	}
@@ -60,5 +80,6 @@ export async function updateBranding(
 				updatedAt: new Date(),
 			},
 		});
+	invalidateBrandingCache(env);
 	return getBranding(env);
 }

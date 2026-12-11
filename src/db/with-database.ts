@@ -26,6 +26,10 @@ export function withDatabase(env: CloudflareEnv): CloudflareEnv {
 	if (proxies.has(env)) return env;
 	const cached = wrapped.get(env);
 	if (cached) return cached;
+	const processEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+	if (!env.DATABASE_URL && !env.DATABASE_DRIVER && !env.HYPERDRIVE && !processEnv?.DATABASE_URL && !processEnv?.DATABASE_DRIVER) {
+		return env;
+	}
 	const config = getDatabaseConfig(env);
 	if (config.driver === "d1") return env;
 	const key = `${config.driver}|${config.url}`;

@@ -8,7 +8,7 @@ import type { NormalizedSendPayload } from "@/lib/ingestion/types";
 import type { SendLogEntry } from "@/lib/mailhub/types";
 
 export interface HighThroughputConfig {
-	/** Concurrency limit per worker isolate for outbound parallel requests (default: 50) */
+	/** Concurrency limit per worker isolate for outbound parallel requests (default: 5) */
 	workerConcurrency: number;
 	/** Number of messages pulled per queue batch (default: 100) */
 	queueBatchSize: number;
@@ -21,7 +21,7 @@ export interface HighThroughputConfig {
 }
 
 export const DEFAULT_HIGH_THROUGHPUT_CONFIG: HighThroughputConfig = {
-	workerConcurrency: 50,
+	workerConcurrency: 5,
 	queueBatchSize: 100,
 	tokenLeaseBatchSize: 50,
 	providerTimeoutMs: 5000,

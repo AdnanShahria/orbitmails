@@ -109,5 +109,15 @@ export async function recoverAgentDraftJobs(env: CloudflareEnv) {
 	const db = getDb(env);
 	const now = new Date();
 	const due = await db.select({ id: agentJobs.id }).from(agentJobs).where(or(and(eq(agentJobs.status, "pending"), lte(agentJobs.nextAttemptAt, now)), and(eq(agentJobs.status, "running"), lt(agentJobs.leaseUntil, now)))).limit(20);
+	if (due.length === 0) return;
+	const agentQueue = env.AGENT_QUEUE;
+	if (agentQueue && typeof agentQueue.send === "function") {
+		if (typeof agentQueue.sendBatch === "function") {
+			await agentQueue.sendBatch(due.map(({ id }) => ({ body: { kind: "agent.draft" as const, jobId: id } })));
+		} else {
+			await Promise.allSettled(due.map(({ id }) => agentQueue.send({ kind: "agent.draft", jobId: id })));
+		}
+		return;
+	}
 	await Promise.allSettled(due.map(({ id }) => processAgentDraftJob(env, id)));
 }

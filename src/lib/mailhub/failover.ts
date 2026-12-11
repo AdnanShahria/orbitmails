@@ -39,8 +39,8 @@ import type {
 	RoutingOptions,
 } from "./types";
 
-/** Default hold period (1 second) before failing over to the next provider after a transient failure. */
-export const DEFAULT_FAILOVER_HOLD_MS = 1000;
+/** Default hold period (150ms) before failing over to the next provider after a transient failure. */
+export const DEFAULT_FAILOVER_HOLD_MS = 150;
 
 function sleepHold(ms: number): Promise<void> {
 	if (ms <= 0) return Promise.resolve();
@@ -58,7 +58,7 @@ export interface SendWithFailoverParams {
 	circuitBreaker?: CircuitBreaker;
 	telemetryHook?: TelemetryHook;
 	ctx?: { waitUntil: (promise: Promise<unknown>) => void };
-	/** Override hold delay in ms before trying next candidate on failure (defaults to 1000ms). */
+	/** Override hold delay in ms before trying next candidate on failure (defaults to 150ms). */
 	failoverHoldMs?: number;
 	env: MailHubEnv;
 }
@@ -275,8 +275,10 @@ function resolveServerEnvCredentials(
 		case "zepto":
 		case "zeptomail": {
 			const sendMailToken = String(
-				envAny.ZEPTOMAIL_API_KEY ||
+				envAny.ZEPTOMAIL_TOKEN ||
+					envAny.ZEPTOMAIL_API_KEY ||
 					envAny.ZEPTO_API_KEY ||
+					processEnv?.ZEPTOMAIL_TOKEN ||
 					processEnv?.ZEPTOMAIL_API_KEY ||
 					processEnv?.ZEPTO_API_KEY ||
 					"",

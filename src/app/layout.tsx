@@ -20,11 +20,11 @@ const geistMono = Geist_Mono({
 });
 
 export async function generateMetadata(): Promise<Metadata> {
-	const { appName } = await getHomeBranding();
+	const { appName, hasCustomIcon } = await getHomeBranding();
 	return {
 		title: appName,
 		description: "Orbitmails - Multi-tenant email on Cloudflare",
-		icons: { icon: "/api/branding/icon", apple: "/icon-192.png" },
+		icons: { icon: hasCustomIcon ? "/api/branding/icon" : "/icon-96.png", apple: "/icon-192.png" },
 		appleWebApp: {
 			capable: true,
 			title: appName,
@@ -56,7 +56,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
 			<head>
 				<script dangerouslySetInnerHTML={{ __html: sidebarBootstrapScript }} />
 				<script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
-				<link rel="icon" href="/api/branding/icon"></link>
+				<link rel="icon" href={branding.hasCustomIcon ? "/api/branding/icon" : "/icon-96.png"}></link>
 			</head>
 			<body className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
 				<LanguageProvider initialLocale={locale} initialMessages={messages}><Providers initialBranding={branding}>{children}</Providers></LanguageProvider>

@@ -54,16 +54,38 @@ export async function getRealtimeQuotaUsage(
 		return options.usageOverride[genericKey];
 	}
 
-	// 2. Cloudflare Durable Object (QuotaCounter)
-	if (env.QUOTA_DO) {
+	// 2. Cloudflare Durable Object (QuotaCoordinator)
+	const coordinator = env.QUOTA_COORDINATOR || env.QUOTA_DO;
+	if (coordinator) {
 		try {
-			const doId = env.QUOTA_DO.idFromName(`${projectId}:${providerCredId}:${dateBucket}`);
-			const stub = env.QUOTA_DO.get(doId);
-			const response = await stub.fetch("https://quota-counter.internal/get");
-			if (response.ok) {
-				const data = (await response.json()) as { used: number };
-				if (typeof data?.used === "number") {
-					return data.used;
+			const stub = typeof coordinator.getByName === "function"
+				? coordinator.getByName("global")
+				: coordinator.get(coordinator.idFromName("global"));
+
+			if (typeof stub.peekQuota === "function") {
+				const res = await stub.peekQuota(projectId, providerCredId, 0, dateBucket);
+				if (typeof res?.currentUsed === "number") {
+					return res.currentUsed;
+				}
+			} else if (typeof stub.fetch === "function") {
+				const response = await stub.fetch("https://mailhub-quota/peek", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						projectId,
+						providerId: providerCredId,
+						sliceLimit: 0,
+						dateBucket,
+					}),
+				});
+				if (response.ok) {
+					const data = (await response.json()) as { currentUsed?: number; used?: number };
+					if (typeof data?.currentUsed === "number") {
+						return data.currentUsed;
+					}
+					if (typeof data?.used === "number") {
+						return data.used;
+					}
 				}
 			}
 		} catch {
@@ -182,8 +204,10 @@ function hasUsableProviderConfig(provConfig: MailHubProviderConfig, env: MailHub
 			return (
 				hasStoredKey ||
 				Boolean(
-					envAny.ZEPTOMAIL_API_KEY ||
+					envAny.ZEPTOMAIL_TOKEN ||
+						envAny.ZEPTOMAIL_API_KEY ||
 						envAny.ZEPTO_API_KEY ||
+						procEnv.ZEPTOMAIL_TOKEN ||
 						procEnv.ZEPTOMAIL_API_KEY ||
 						procEnv.ZEPTO_API_KEY,
 				)
@@ -366,13 +390,6 @@ export async function resolveProjectAllocations(
 					};
 				});
 
-				try {
-					const state = await getMailHubState(env);
-					appendMissingConfiguredProviders(d1Allocations, results[0].projectId || projectId, state, env);
-				} catch {
-					// Keep authoritative D1 allocations if state lookup fails
-				}
-
 				return d1Allocations;
 			}
 		} catch {
@@ -444,27 +461,33 @@ export async function resolveProjectAllocations(
 		console.warn("[MailHub Router] Failed to resolve allocations from state:", stateErr);
 	}
 
-	// 4. Fallback: If no allocations found in DB or state, check environment bindings (Cloudflare first)
+	// 4. Fallback: If no allocations found in DB or state, check environment bindings in Free-First waterfall order:
+	// SendPulse (400/day, $0) -> Brevo (300/day, $0) -> Resend (100/day, $0) -> ZeptoMail (PAYG $0.25/1k)
 	const fallbackList: Array<ProjectAllocation & { credential: ProviderCredential }> = [];
+	const envAny = env as Record<string, any>;
+	const procEnv: Record<string, string | undefined> =
+		typeof process !== "undefined" && process.env ? process.env : {};
 
-	if (env.EMAIL || (env.CF_ACCOUNT_ID && env.CF_TOKEN)) {
+	const sendpulseKey = String(envAny.SENDPULSE_API_KEY || procEnv.SENDPULSE_API_KEY || "").trim();
+	if (sendpulseKey) {
 		fallbackList.push({
 			projectId,
-			providerCredId: "cred_cloudflare_main",
-			dailySlice: 10000,
+			providerCredId: "cred_sendpulse_default",
+			dailySlice: 400,
 			priority: 1,
 			credential: {
-				id: "cred_cloudflare_main",
-				provider: "cloudflare",
-				label: "Cloudflare Native Email",
-				dailyLimit: 10000,
+				id: "cred_sendpulse_default",
+				provider: "sendpulse",
+				label: "SendPulse (Env)",
+				dailyLimit: 400,
 				costPerK: 0,
 				enabled: true,
 			},
 		});
 	}
 
-	if (env.BREVO_API_KEY) {
+	const brevoKey = String(envAny.BREVO_API_KEY || procEnv.BREVO_API_KEY || "").trim();
+	if (brevoKey) {
 		fallbackList.push({
 			projectId,
 			providerCredId: "cred_brevo_default",
@@ -481,7 +504,8 @@ export async function resolveProjectAllocations(
 		});
 	}
 
-	if (env.RESEND_API_KEY) {
+	const resendKey = String(envAny.RESEND_API_KEY || procEnv.RESEND_API_KEY || "").trim();
+	if (resendKey) {
 		fallbackList.push({
 			projectId,
 			providerCredId: "cred_resend_default",
@@ -498,18 +522,27 @@ export async function resolveProjectAllocations(
 		});
 	}
 
-	if (env.SENDPULSE_API_KEY) {
+	const zeptoKey = String(
+		envAny.ZEPTOMAIL_TOKEN ||
+			envAny.ZEPTOMAIL_API_KEY ||
+			envAny.ZEPTO_API_KEY ||
+			procEnv.ZEPTOMAIL_TOKEN ||
+			procEnv.ZEPTOMAIL_API_KEY ||
+			procEnv.ZEPTO_API_KEY ||
+			"",
+	).trim();
+	if (zeptoKey) {
 		fallbackList.push({
 			projectId,
-			providerCredId: "cred_sendpulse_default",
-			dailySlice: 500,
+			providerCredId: "cred_zepto_default",
+			dailySlice: 10000,
 			priority: 4,
 			credential: {
-				id: "cred_sendpulse_default",
-				provider: "sendpulse",
-				label: "SendPulse (Env)",
-				dailyLimit: 500,
-				costPerK: 0,
+				id: "cred_zepto_default",
+				provider: "zeptomail",
+				label: "Zoho ZeptoMail PAYG (Env)",
+				dailyLimit: 10000,
+				costPerK: 0.25,
 				enabled: true,
 			},
 		});

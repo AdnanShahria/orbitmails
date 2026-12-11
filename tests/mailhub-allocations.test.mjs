@@ -34,6 +34,7 @@ const {
 	revokeRoutingKey,
 	updateProviderConfig,
 	DEFAULT_MAILHUB_STATE,
+	CLEAN_PRODUCTION_MAILHUB_STATE,
 } = storage;
 
 test("MailHub Allocations - Initial Seed Verification", async () => {
@@ -127,4 +128,67 @@ test("MailHub Routing Keys - Creation & One-Click Format", async () => {
 	const state = await getMailHubState({});
 	const found = state.keys.find((k) => k.id === routingKey.id);
 	assert.equal(found.status, "revoked");
+});
+
+test("CLEAN_PRODUCTION_MAILHUB_STATE enforces Free-First waterfall and opt-in Cloudflare", () => {
+	const enabledProviders = CLEAN_PRODUCTION_MAILHUB_STATE.providers.filter((p) => p.enabled);
+	assert.deepEqual(
+		enabledProviders.map((p) => ({ provider: p.provider, dailyLimit: p.dailyLimit, costPerK: p.costPerK })),
+		[
+			{ provider: "sendpulse", dailyLimit: 400, costPerK: 0 },
+			{ provider: "brevo", dailyLimit: 300, costPerK: 0 },
+			{ provider: "resend", dailyLimit: 100, costPerK: 0 },
+		],
+	);
+	const cf = CLEAN_PRODUCTION_MAILHUB_STATE.providers.find((p) => p.provider === "cloudflare");
+	assert.equal(cf.enabled, false);
+	const zepto = CLEAN_PRODUCTION_MAILHUB_STATE.providers.find((p) => p.provider === "zeptomail");
+	assert.equal(zepto.dailyLimit, 10000);
+	assert.equal(zepto.costPerK, 0.25);
+	assert.deepEqual(CLEAN_PRODUCTION_MAILHUB_STATE.projects[0].providerOrder, [
+		"cred_sendpulse_main",
+		"cred_brevo_main",
+		"cred_resend_main",
+		"cred_zepto_backup",
+		"cred_ses_backup",
+	]);
+});
+
+test("getMailHubState caches per DB instance for 30s and invalidates on mutation", async () => {
+	let selectCount = 0;
+	const mockDb = {
+		prepare(sql) {
+			return {
+				bind() {
+					return this;
+				},
+				async run() {
+					return { success: true };
+				},
+				async first() {
+					if (sql.includes("FROM mailhub_state")) {
+						selectCount++;
+					}
+					return null;
+				},
+				async all() {
+					return { results: [] };
+				},
+			};
+		},
+	};
+	const env = { DB: mockDb };
+
+	await getMailHubState(env);
+	const afterFirst = selectCount;
+	assert.ok(afterFirst >= 1);
+
+	// Second read within 30s TTL must hit isolate cache without querying D1
+	await getMailHubState(env);
+	assert.equal(selectCount, afterFirst);
+
+	// Mutation must invalidate the cache so the next read queries D1 again
+	await updateProviderConfig(env, "cred_brevo_main", { dailyLimit: 300 });
+	await getMailHubState(env);
+	assert.ok(selectCount > afterFirst);
 });

@@ -55,7 +55,7 @@ async function setupDb() {
 	return db;
 }
 
-test("sendWithFailover holds ~1 second before failing over after transient error", async (t) => {
+test("sendWithFailover holds ~150ms by default and supports failoverHoldMs override", async (t) => {
 	LocalCircuitBreakerStore.getInstance().clear();
 	LocalDlqStore.getInstance().clear();
 	const env = { KV: undefined };
@@ -110,7 +110,20 @@ test("sendWithFailover holds ~1 second before failing over after transient error
 	assert.equal(res.provider, "brevo");
 	assert.equal(timestamps.length, 2);
 	const elapsed = timestamps[1] - timestamps[0];
-	assert.ok(elapsed >= 900, `Expected ~1000ms hold between attempts, got ${elapsed}ms`);
+	assert.ok(elapsed >= 120 && elapsed < 900, `Expected ~150ms default hold between attempts, got ${elapsed}ms`);
+
+	timestamps.length = 0;
+	const overrideRes = await sendWithFailover({
+		projectId: "proj_hold_override",
+		message: { from: "noreply@example.com", to: ["user@target.com"], subject: "Hold override test", text: "hi" },
+		candidates,
+		circuitBreaker: cb,
+		failoverHoldMs: 400,
+		env,
+	});
+	assert.equal(overrideRes.success, true);
+	const overrideElapsed = timestamps[1] - timestamps[0];
+	assert.ok(overrideElapsed >= 350, `Expected >=350ms with failoverHoldMs override, got ${overrideElapsed}ms`);
 });
 
 test("sendEmail holds ~1s and succeeds on inline transient retry", async (t) => {

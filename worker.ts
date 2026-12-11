@@ -36,11 +36,81 @@ import { runHealthMonitoringJob, runDailyDigestJob } from "./src/lib/mailhub/mon
 import { processParallelQueueBatch, type QueuedEmailJob } from "./src/lib/mailhub/high-throughput";
 import { getExponentialBackoffSeconds, isMailHubDlqJob } from "./src/lib/mailhub/dlq";
 import { sendWithFailover } from "./src/lib/mailhub/failover";
+import { processIngestionRequest } from "./src/lib/ingestion";
+
+const INGESTION_CORS_HEADERS = {
+	"Access-Control-Allow-Origin": "*",
+	"Access-Control-Allow-Methods": "POST, OPTIONS",
+	"Access-Control-Allow-Headers": "Authorization, Content-Type, api-key, x-api-key, x-resend-api-key, Idempotency-Key",
+	"Access-Control-Max-Age": "86400",
+};
+
+const INGESTION_SINGLE_PATHS = new Set([
+	"/api/v1/send",
+	"/v1/send",
+	"/api/v1/emails",
+	"/v1/emails",
+	"/emails",
+	"/v3/smtp/email",
+]);
+
+const INGESTION_BATCH_PATHS = new Set([
+	"/api/v1/emails/batch",
+	"/v1/emails/batch",
+	"/emails/batch",
+]);
 
 export default {
 	async fetch(request: Request, rawEnv: CloudflareEnv, ctx: ExecutionContext) {
-		const env = withDatabase(withStorage(rawEnv));
 		const url = new URL(request.url);
+
+		// Fast-path health liveness probes directly in Worker without vinext SSR or DB wrapping
+		if (
+			(url.pathname === "/health/live" || url.pathname === "/api/health/live") &&
+			(request.method === "GET" || request.method === "HEAD")
+		) {
+			const uptimeSeconds =
+				typeof process !== "undefined" && typeof process.uptime === "function"
+					? Math.floor(process.uptime())
+					: 0;
+			return Response.json(
+				{
+					status: "ok",
+					service: "orbitmails",
+					timestamp: new Date().toISOString(),
+					uptime: uptimeSeconds,
+				},
+				{
+					status: 200,
+					headers: {
+						"Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+						"Content-Type": "application/json",
+					},
+				},
+			);
+		}
+
+		// Fast-path MailHub ingestion API routes directly in Worker, bypassing vinext SSR
+		const isSingleIngestion = INGESTION_SINGLE_PATHS.has(url.pathname);
+		const isBatchIngestion = !isSingleIngestion && INGESTION_BATCH_PATHS.has(url.pathname);
+		if (isSingleIngestion || isBatchIngestion) {
+			if (request.method === "OPTIONS") {
+				return new Response(null, { status: 204, headers: INGESTION_CORS_HEADERS });
+			}
+			if (request.method === "POST") {
+				const env = withDatabase(withStorage(rawEnv));
+				const response = await processIngestionRequest(
+					request,
+					env,
+					ctx,
+					isBatchIngestion ? { forceBatch: true } : undefined,
+				);
+				response.headers.set("Access-Control-Allow-Origin", "*");
+				return response;
+			}
+		}
+
+		const env = withDatabase(withStorage(rawEnv));
 		if (url.pathname === "/api/realtime") {
 			if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
 				return new Response("Expected WebSocket upgrade", { status: 426 });
@@ -216,30 +286,37 @@ export default {
 		const currentHour = scheduledDate.getUTCHours();
 		const currentMinute = scheduledDate.getUTCMinutes();
 
-		const isDaily2AM = controller.cron === "0 2 * * *" || (currentHour === 2 && currentMinute < 5);
-		const isDaily8AM = controller.cron === "0 8 * * *" || (currentHour === 8 && currentMinute < 5);
-		const isTenMinute = controller.cron === "*/10 * * * *" || currentMinute % 10 === 0;
+		const isDaily2AMBackup = controller.cron === "0 2 * * *" || (currentHour === 2 && currentMinute < 15);
+		const isDaily215Retention = currentHour === 2 && currentMinute >= 15 && currentMinute < 30;
+		const isDaily230Sweep = currentHour === 2 && currentMinute >= 30 && currentMinute < 45;
+		const isDaily8AM = controller.cron === "0 8 * * *" || (currentHour === 8 && currentMinute < 15);
 
-		// Daily 02:00 AM UTC backup, sweeps, and deep retention
-		if (isDaily2AM) {
+		// Daily 02:xx AM UTC staggered across 15-minute cron slots
+		if (isDaily2AMBackup) {
 			ctx.waitUntil(runScheduledDatabaseBackup(env, scheduledDate));
+		}
+		if (isDaily215Retention) {
 			ctx.waitUntil(runAccountRetention(env, scheduledDate));
 			ctx.waitUntil(runDriveTrashRetention(env, scheduledDate));
+		}
+		if (isDaily230Sweep) {
 			ctx.waitUntil(runJmapChangeRetention(env, scheduledDate));
 			ctx.waitUntil(sweepOrphanedRawMail(env, scheduledDate).catch((error) => console.error("Raw mail sweep failed", error)));
 		}
 
-		// 5-Minute upkeep jobs
+		// Hourly trash retention at minute < 15
+		if (currentMinute < 15) {
+			ctx.waitUntil(runTrashRetention(env, scheduledDate));
+		}
+
+		// 15-Minute upkeep jobs
 		ctx.waitUntil(runAgentMaintenance(env));
-		ctx.waitUntil(runTrashRetention(env, scheduledDate));
 		ctx.waitUntil(runFollowUpReminders(env, scheduledDate));
 		ctx.waitUntil(runCalendarReminders(env, scheduledDate));
 		ctx.waitUntil(sweepImportJobs(env, scheduledDate));
 
-		// MailHub Health Monitoring: 10-minute checks for quota breaches, tripped circuit breakers, and DLQ
-		if (isTenMinute) {
-			ctx.waitUntil(runHealthMonitoringJob(env, scheduledDate).catch((error) => console.error("MailHub health monitoring failed", error)));
-		}
+		// MailHub Health Monitoring: checks for quota breaches, tripped circuit breakers, and DLQ
+		ctx.waitUntil(runHealthMonitoringJob(env, scheduledDate).catch((error) => console.error("MailHub health monitoring failed", error)));
 
 		// MailHub Daily Developer Digest: 08:00 AM UTC summary
 		if (isDaily8AM) {

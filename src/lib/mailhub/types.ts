@@ -97,11 +97,13 @@ export interface RankedProvider {
 export interface MailHubEnv {
 	DB?: any;
 	KV?: any;
+	QUOTA_COORDINATOR?: any;
 	QUOTA_DO?: any;
 	SEND_QUEUE?: any;
 	BREVO_API_KEY?: string;
 	RESEND_API_KEY?: string;
 	SENDPULSE_API_KEY?: string;
+	ZEPTOMAIL_TOKEN?: string;
 	ZEPTOMAIL_API_KEY?: string;
 	ZEPTO_API_KEY?: string;
 	[key: string]: any;
@@ -115,7 +117,7 @@ export interface RoutingOptions {
 	credentialsOverride?: ProviderCredential[]; // For isolated unit tests & offline simulations
 	healthOverride?: Record<string, Partial<ProviderHealthInfo>>; // Simulated health events
 	usageOverride?: Record<string, number>; // Simulated quota usage counts
-	/** Hold delay in milliseconds before failing over after a transient error (default 1000ms). */
+	/** Hold delay in milliseconds before failing over after a transient error (default 150ms). */
 	failoverHoldMs?: number;
 }
 

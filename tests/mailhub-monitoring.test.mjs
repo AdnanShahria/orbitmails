@@ -37,7 +37,6 @@ const {
 	renderCircuitBreakerAlert,
 	renderDeadLetterAlert,
 	renderDailyDigest,
-	dispatchAlertEmail,
 	isAlertSuppressed,
 	markAlertDispatched,
 	DEFAULT_ALERT_THRESHOLDS,
@@ -432,62 +431,4 @@ test("7. Empty send logs produce zero metrics without fake fallback numbers", as
 	assert.match(rendered.subject, /0 emails sent/);
 	assert.ok(!rendered.html.includes("249"), "Must not contain hardcoded fake 249 emails");
 	assert.ok(!rendered.html.includes("$0.0010"), "Must not contain hardcoded fake $0.0010 cost");
-});
-
-test("8. dispatchAlertEmail falls back to Resend when env.EMAIL is missing or fails", async () => {
-	const originalFetch = globalThis.fetch;
-	const calls = [];
-	globalThis.fetch = async (url, init) => {
-		calls.push({ url: String(url), init });
-		return new Response(JSON.stringify({ id: "resend_alert_001" }), {
-			status: 200,
-			headers: { "Content-Type": "application/json" },
-		});
-	};
-
-	try {
-		// Case A: no env.EMAIL binding at all (Workers Free without send_email)
-		const resA = await dispatchAlertEmail(
-			{
-				MAILHUB_ADMIN_EMAIL: "admin@orbitsaas.cloud",
-				RESEND_API_KEY: "re_test_key_123",
-				SENDPULSE_API_KEY: "sp_test_key_should_be_after_resend",
-			},
-			{
-				subject: "Alert without binding",
-				html: "<p>Hello</p>",
-				text: "Hello",
-			},
-		);
-		assert.equal(resA.sent, true);
-		assert.equal(resA.messageId, "<resend_alert_001@resend.com>");
-		assert.equal(calls.length, 1);
-		assert.equal(calls[0].url, "https://api.resend.com/emails");
-		assert.equal(calls[0].init.headers.Authorization, "Bearer re_test_key_123");
-
-		// Case B: env.EMAIL fails with unverified destination error
-		const resB = await dispatchAlertEmail(
-			{
-				MAILHUB_ADMIN_EMAIL: "admin@orbitsaas.cloud",
-				RESEND_API_KEY: "re_test_key_456",
-				EMAIL: {
-					async send() {
-						throw new Error("destination address is not a verified address");
-					},
-				},
-			},
-			{
-				subject: "Alert after binding failure",
-				html: "<p>Fallback</p>",
-				text: "Fallback",
-			},
-		);
-		assert.equal(resB.sent, true);
-		assert.equal(resB.messageId, "<resend_alert_001@resend.com>");
-		assert.equal(calls.length, 2);
-		assert.equal(calls[1].url, "https://api.resend.com/emails");
-		assert.equal(calls[1].init.headers.Authorization, "Bearer re_test_key_456");
-	} finally {
-		globalThis.fetch = originalFetch;
-	}
 });

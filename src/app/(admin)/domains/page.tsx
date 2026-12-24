@@ -38,7 +38,7 @@ export default function DomainsPage() {
   const [domainCheck, setDomainCheck] = useState<DomainPreflight | null>(null);
   const [domainChecking, setDomainChecking] = useState(false);
   const [skipDns, setSkipDns] = useState(false);
-  const [sendingProvider, setSendingProvider] = useState<SendingProvider>("resend");
+  const [sendingProvider, setSendingProvider] = useState<SendingProvider>("cloudflare");
   const [receivingProvider, setReceivingProvider] = useState<ReceivingProvider>("cloudflare");
   const [domainCheckError, setDomainCheckError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -173,7 +173,7 @@ export default function DomainsPage() {
       setHostname("");
       setDomainCheck(null);
       setSkipDns(false);
-      setSendingProvider("resend");
+      setSendingProvider("cloudflare");
       setReceivingProvider("cloudflare");
       setDomainCheckError(null);
       setCreateOpen(false);

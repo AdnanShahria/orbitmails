@@ -88,12 +88,6 @@
 		}
 	},
 	"upload_source_maps": true,
-	"send_email": [
-		{
-			"name": "EMAIL",
-			"remote": true,
-		},
-	],
 	"ai": { "binding": "AI", "remote": true },
 	"d1_databases": [
 		{

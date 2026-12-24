@@ -7,6 +7,8 @@ import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { and, eq } from "drizzle-orm";
 import { getEmailAddress } from "@/lib/email/address";
+import { resolveConfiguredMailHubFallbacks } from "@/lib/email/outbound-provider";
+import { sendWithAdapter } from "@/lib/mailhub/providers";
 import { pickSystemSender } from "@/lib/email/system-mail";
 import { openMailer, type Mailer } from "@/../server/runtime/mailer";
 import type { AlertSendResult } from "./types";
@@ -174,46 +176,88 @@ export async function dispatchAlertEmail(
 
 	try {
 		let messageId = `<mailhub-${crypto.randomUUID()}@${messageDomain}>`;
+		let sent = false;
+		let lastError: unknown = null;
 
 		// 1. Cloudflare Workers SendEmail binding if present
 		if (env.EMAIL && typeof (env.EMAIL as any).send === "function") {
 			try {
 				const res = await env.EMAIL.send(emailMessage as any);
 				messageId = (res as any)?.messageId || messageId;
+				sent = true;
 			} catch (cfErr) {
-				// Fallback to openMailer if cf binding throws in dev
-				console.warn("[MailHub Alerts] env.EMAIL send failed, attempting openMailer fallback:", cfErr);
-				const mailer = openMailer({
-					kind: (env as any).SMTP_URL ? "smtp" : (env as any).CF_TOKEN && (env as any).CF_ACCOUNT_ID ? "cloudflare" : "none",
-					...(env as any).SMTP_URL ? { url: (env as any).SMTP_URL } : {},
-					...(env as any).CF_TOKEN ? { accountId: (env as any).CF_ACCOUNT_ID, token: (env as any).CF_TOKEN } : {},
-				} as any);
-				if (mailer.configured) {
-					const res = await mailer.send(emailMessage);
-					messageId = res.messageId;
-				} else {
-					throw cfErr;
-				}
+				lastError = cfErr;
+				console.warn("[MailHub Alerts] env.EMAIL send failed, attempting provider fallback:", cfErr);
 			}
-		} else {
-			// 2. Node.js runtime / Standalone openMailer
+		}
+
+		// 2. Resend / MailHub configured providers fallback (works on Workers Free without send_email binding)
+		if (!sent) {
+			try {
+				const fallbacks = await resolveConfiguredMailHubFallbacks(env);
+				// Prefer Resend first for alerts if configured, then any remaining providers
+				const orderedFallbacks = [
+					...fallbacks.filter((f) => f.provider === "resend"),
+					...fallbacks.filter((f) => f.provider !== "resend"),
+				];
+				for (const candidate of orderedFallbacks) {
+					try {
+						const res = await sendWithAdapter(
+							candidate.provider,
+							candidate.credentials,
+							{
+								from: emailMessage.from,
+								to: [emailMessage.to],
+								subject: emailMessage.subject,
+								html: emailMessage.html,
+								text: emailMessage.text,
+								headers: emailMessage.headers,
+							},
+							undefined,
+							env,
+						);
+						messageId = res.providerMessageId || res.messageId || messageId;
+						sent = true;
+						break;
+					} catch (fallbackErr) {
+						lastError = fallbackErr;
+						console.warn(`[MailHub Alerts] ${candidate.provider} fallback failed:`, fallbackErr);
+					}
+				}
+			} catch (resolveErr) {
+				lastError = lastError ?? resolveErr;
+				console.warn("[MailHub Alerts] Failed to resolve MailHub fallbacks:", resolveErr);
+			}
+		}
+
+		// 3. Node.js runtime / Standalone openMailer fallback (SMTP or Cloudflare REST)
+		if (!sent) {
 			const mailer = openMailer({
-				kind: process.env.SMTP_URL ? "smtp" : process.env.CF_TOKEN && process.env.CF_ACCOUNT_ID ? "cloudflare" : "none",
-				url: process.env.SMTP_URL,
-				accountId: process.env.CF_ACCOUNT_ID,
-				token: process.env.CF_TOKEN,
+				kind:
+					envAny.SMTP_URL || process.env.SMTP_URL
+						? "smtp"
+						: (envAny.CF_TOKEN || process.env.CF_TOKEN) && (envAny.CF_ACCOUNT_ID || process.env.CF_ACCOUNT_ID)
+							? "cloudflare"
+							: "none",
+				...(envAny.SMTP_URL || process.env.SMTP_URL ? { url: envAny.SMTP_URL || process.env.SMTP_URL } : {}),
+				...(envAny.CF_TOKEN || process.env.CF_TOKEN
+					? { accountId: envAny.CF_ACCOUNT_ID || process.env.CF_ACCOUNT_ID, token: envAny.CF_TOKEN || process.env.CF_TOKEN }
+					: {}),
 			} as any);
 
 			if (mailer.configured) {
 				const res = await mailer.send(emailMessage);
 				messageId = res.messageId;
+				sent = true;
+			} else if (lastError) {
+				throw lastError;
 			} else {
 				console.warn("[MailHub Alerts] Outbound mail not configured. Alert logged to console:\n" + payload.text);
 			}
 		}
 
 		// Mark deduped after successful transmission
-		if (payload.dedupKey) {
+		if (payload.dedupKey && sent) {
 			const ttl = payload.dedupTtlSeconds || 86400; // 24 hours default
 			await markAlertDispatched(payload.dedupKey, ttl, env);
 		}

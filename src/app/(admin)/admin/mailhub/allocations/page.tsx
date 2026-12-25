@@ -327,7 +327,13 @@ export default function MailHubAllocationsPage() {
 
 	// Update Provider Credentials Mutation
 	const updateProviderMutation = useMutation({
-		mutationFn: async ({ providerId, updates }: { providerId: string; updates: any }) => {
+		mutationFn: async ({
+			providerId,
+			updates,
+		}: {
+			providerId: string;
+			updates: Parameters<React.ComponentProps<typeof ProviderCredentialsModal>["onSaveProvider"]>[1];
+		}) => {
 			const res = await authFetch("/api/admin/mailhub/providers", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
@@ -452,7 +458,7 @@ export default function MailHubAllocationsPage() {
 					)}
 				</div>
 
-				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
 					{data?.providers.map((prov) => {
 						const isSelected = prov.id === (currentProvider?.id || activeProviderId);
 						const pct =

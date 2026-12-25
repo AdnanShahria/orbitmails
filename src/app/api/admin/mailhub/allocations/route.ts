@@ -91,8 +91,14 @@ export async function GET(request: Request) {
 			const totalUsedToday = provAllocations.reduce((sum, a) => sum + (a.usedToday || 0), 0);
 			const remainingBuffer = Math.max(0, prov.dailyLimit - totalAllocated);
 			const isOverAllocated = totalAllocated > prov.dailyLimit;
-			const { apiKeyEnc: _omitEnc, ...safeProv } = prov as typeof prov & { secretKey?: string };
-			delete (safeProv as { secretKey?: string }).secretKey;
+			const {
+				apiKeyEnc: _omitEnc,
+				smtpPassEnc: _omitSmtpPassEnc,
+				...safeProv
+			} = prov as typeof prov & { apiKey?: string; secretKey?: string; smtpPass?: string };
+			delete safeProv.apiKey;
+			delete safeProv.secretKey;
+			delete safeProv.smtpPass;
 
 			return {
 				...safeProv,

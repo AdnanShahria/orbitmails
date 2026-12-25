@@ -106,6 +106,10 @@ export function getProviderDisplayName(id: ProviderId): string {
       return "ZeptoMail";
     case "cloudflare":
       return "Cloudflare Email";
+    case "mailketing":
+      return "Mailketing";
+    case "mailgun":
+      return "Mailgun";
   }
 }
 
@@ -113,6 +117,8 @@ export function normalizeProviderId(providerStr?: string | null): ProviderId {
   const p = (providerStr || "brevo").toLowerCase();
   if (p.includes("resend")) return "resend";
   if (p.includes("sendpulse")) return "sendpulse";
+  if (p.includes("mailketing")) return "mailketing";
+  if (p.includes("mailgun")) return "mailgun";
   if (p.includes("ses")) return "ses";
   if (p.includes("zepto")) return "zepto";
   if (p.includes("cloudflare")) return "cloudflare";
@@ -133,6 +139,10 @@ export function getProviderBrand(id: ProviderId): { bg: string; fg: string } {
       return { bg: "bg-purple-600", fg: "text-white" };
     case "cloudflare":
       return { bg: "bg-orange-500", fg: "text-white" };
+    case "mailketing":
+      return { bg: "bg-teal-600", fg: "text-white" };
+    case "mailgun":
+      return { bg: "bg-red-600", fg: "text-white" };
   }
 }
 

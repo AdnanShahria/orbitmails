@@ -39,6 +39,13 @@ export interface MailHubProviderConfig extends ProviderCredential {
 	apiKeyMasked?: string;
 	region?: string;
 	bounceAddress?: string;
+	smtpHost?: string;
+	smtpPort?: number;
+	smtpUser?: string;
+	smtpPassEnc?: string;
+	smtpPassMasked?: string;
+	smtpSecure?: boolean;
+	transportMode?: "auto" | "api" | "smtp";
 }
 
 export interface AllocationSlice {
@@ -252,6 +259,18 @@ export const CLEAN_PRODUCTION_MAILHUB_STATE: MailHubState = {
 			configured: false,
 		},
 		{
+			id: "cred_mailketing_main",
+			provider: "mailketing",
+			label: "Mailketing PAYG ($0.04/1k)",
+			dailyLimit: 25000,
+			costPerK: 0.04,
+			enabled: false,
+			configured: false,
+			smtpHost: "smtp.mailketing.id",
+			smtpPort: 587,
+			transportMode: "auto",
+		},
+		{
 			id: "cred_zepto_backup",
 			provider: "zeptomail",
 			label: "Zoho ZeptoMail Pay-As-You-Go ($0.25/1k)",
@@ -358,11 +377,12 @@ const FREE_FIRST_PROVIDER_PRIORITY: Record<string, number> = {
 	sendpulse: 1,
 	brevo: 2,
 	resend: 3,
-	zeptomail: 4,
-	zepto: 4,
-	ses: 5,
-	mailgun: 6,
-	cloudflare: 7,
+	mailketing: 4,
+	zeptomail: 5,
+	zepto: 5,
+	ses: 6,
+	mailgun: 7,
+	cloudflare: 8,
 };
 
 function sortProvidersFreeFirst(providers: MailHubProviderConfig[]): string[] {
@@ -580,8 +600,30 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 							}
 						}
 						const rawKey = String(
-							parsedCreds.apiKey || parsedCreds.sendMailToken || parsedCreds.accessKeyId || ""
+							parsedCreds.apiKey ||
+								parsedCreds.apiToken ||
+								parsedCreds.sendMailToken ||
+								parsedCreds.accessKeyId ||
+								""
 						).trim();
+						const smtpHost = typeof parsedCreds.smtpHost === "string" ? parsedCreds.smtpHost.trim() : undefined;
+						const smtpPort =
+							parsedCreds.smtpPort !== undefined && parsedCreds.smtpPort !== ""
+								? Number(parsedCreds.smtpPort)
+								: undefined;
+						const smtpUser = typeof parsedCreds.smtpUser === "string" ? parsedCreds.smtpUser.trim() : undefined;
+						const smtpPass = typeof parsedCreds.smtpPass === "string" ? parsedCreds.smtpPass.trim() : undefined;
+						const smtpSecure =
+							typeof parsedCreds.smtpSecure === "boolean" ? parsedCreds.smtpSecure : undefined;
+						const transportModeRaw =
+							typeof parsedCreds.transportMode === "string"
+								? parsedCreds.transportMode.trim().toLowerCase()
+								: undefined;
+						const transportMode: "auto" | "api" | "smtp" | undefined =
+							transportModeRaw === "auto" || transportModeRaw === "api" || transportModeRaw === "smtp"
+								? transportModeRaw
+								: undefined;
+						const hasSmtpCreds = Boolean(smtpUser && smtpPass);
 
 						const existing = state.providers.find(
 							(p) => p.id === credId || p.provider.toLowerCase() === providerType
@@ -599,6 +641,16 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 							if (parsedCreds.secretAccessKey) (existing as any).secretKey = parsedCreds.secretAccessKey;
 							if (parsedCreds.region) existing.region = parsedCreds.region;
 							if (parsedCreds.bounceAddress) existing.bounceAddress = parsedCreds.bounceAddress;
+							if (smtpHost) existing.smtpHost = smtpHost;
+							if (smtpPort && Number.isFinite(smtpPort)) existing.smtpPort = smtpPort;
+							if (smtpUser) existing.smtpUser = smtpUser;
+							if (smtpPass) {
+								existing.smtpPassEnc = smtpPass;
+								existing.smtpPassMasked = maskKeyValue(smtpPass);
+							}
+							if (smtpSecure !== undefined) existing.smtpSecure = smtpSecure;
+							if (transportMode) existing.transportMode = transportMode;
+							if (hasSmtpCreds) existing.configured = true;
 						} else {
 							state.providers.push({
 								id: credId,
@@ -607,10 +659,16 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 								dailyLimit: Number(c.daily_limit ?? 10000),
 								costPerK: Number(c.cost_per_k ?? 0),
 								enabled: Boolean(c.enabled ?? 1),
-								configured: Boolean(rawKey),
+								configured: Boolean(rawKey || hasSmtpCreds),
 								...(rawKey ? { apiKeyEnc: rawKey, apiKeyMasked: maskKeyValue(rawKey) } : {}),
 								...(parsedCreds.region ? { region: parsedCreds.region } : {}),
 								...(parsedCreds.bounceAddress ? { bounceAddress: parsedCreds.bounceAddress } : {}),
+								...(smtpHost ? { smtpHost } : {}),
+								...(smtpPort && Number.isFinite(smtpPort) ? { smtpPort } : {}),
+								...(smtpUser ? { smtpUser } : {}),
+								...(smtpPass ? { smtpPassEnc: smtpPass, smtpPassMasked: maskKeyValue(smtpPass) } : {}),
+								...(smtpSecure !== undefined ? { smtpSecure } : {}),
+								...(transportMode ? { transportMode } : {}),
 							});
 						}
 					}
@@ -811,6 +869,65 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 			});
 		}
 
+		const mailketingEnvKey = String(
+			envAny.MAILKETING_API_TOKEN ||
+				envAny.MAILKETING_API_KEY ||
+				processEnv.MAILKETING_API_TOKEN ||
+				processEnv.MAILKETING_API_KEY ||
+				"",
+		).trim();
+		const mailketingSmtpHost = String(
+			envAny.MAILKETING_SMTP_HOST || processEnv.MAILKETING_SMTP_HOST || "smtp.mailketing.id",
+		).trim();
+		const mailketingSmtpPortRaw = envAny.MAILKETING_SMTP_PORT ?? processEnv.MAILKETING_SMTP_PORT;
+		const mailketingSmtpPort =
+			mailketingSmtpPortRaw !== undefined && mailketingSmtpPortRaw !== ""
+				? Number(mailketingSmtpPortRaw)
+				: 587;
+		const mailketingSmtpUser = String(
+			envAny.MAILKETING_SMTP_USER || processEnv.MAILKETING_SMTP_USER || "",
+		).trim();
+		const mailketingSmtpPass = String(
+			envAny.MAILKETING_SMTP_PASS || processEnv.MAILKETING_SMTP_PASS || "",
+		).trim();
+		const mailketingSmtpSecureRaw = envAny.MAILKETING_SMTP_SECURE ?? processEnv.MAILKETING_SMTP_SECURE;
+		const mailketingSmtpSecure =
+			mailketingSmtpSecureRaw === true || mailketingSmtpSecureRaw === "true" || mailketingSmtpSecureRaw === "1"
+				? true
+				: mailketingSmtpSecureRaw === false || mailketingSmtpSecureRaw === "false" || mailketingSmtpSecureRaw === "0"
+				? false
+				: undefined;
+		const mailketingTransportRaw = String(
+			envAny.MAILKETING_TRANSPORT || processEnv.MAILKETING_TRANSPORT || "auto",
+		)
+			.trim()
+			.toLowerCase();
+		const mailketingTransport: "auto" | "api" | "smtp" =
+			mailketingTransportRaw === "api" || mailketingTransportRaw === "smtp" ? mailketingTransportRaw : "auto";
+		const hasMailketingEnvSmtp = Boolean(mailketingSmtpUser && mailketingSmtpPass);
+
+		if (
+			(mailketingEnvKey || hasMailketingEnvSmtp) &&
+			!state.providers.some((p) => p.id === "cred_mailketing_main" || p.provider.toLowerCase() === "mailketing")
+		) {
+			state.providers.push({
+				id: "cred_mailketing_main",
+				provider: "mailketing",
+				label: "Mailketing PAYG ($0.04/1k)",
+				dailyLimit: 25000,
+				costPerK: 0.04,
+				enabled: true,
+				configured: true,
+				...(mailketingEnvKey ? { apiKeyMasked: maskKeyValue(mailketingEnvKey) } : {}),
+				smtpHost: mailketingSmtpHost || "smtp.mailketing.id",
+				smtpPort: Number.isFinite(mailketingSmtpPort) && mailketingSmtpPort > 0 ? mailketingSmtpPort : 587,
+				...(mailketingSmtpUser ? { smtpUser: mailketingSmtpUser } : {}),
+				...(mailketingSmtpPass ? { smtpPassMasked: maskKeyValue(mailketingSmtpPass) } : {}),
+				...(mailketingSmtpSecure !== undefined ? { smtpSecure: mailketingSmtpSecure } : {}),
+				transportMode: mailketingTransport,
+			});
+		}
+
 		for (const prov of state.providers) {
 			const pType = prov.provider.toLowerCase();
 			if (pType === "brevo") {
@@ -829,6 +946,23 @@ export async function getMailHubState(env: MailHubEnv): Promise<MailHubState> {
 				if (sendpulseEnvKey || prov.apiKeyEnc) {
 					prov.configured = true;
 					if (sendpulseEnvKey && !prov.apiKeyMasked) prov.apiKeyMasked = maskKeyValue(sendpulseEnvKey);
+				}
+			} else if (pType === "mailketing") {
+				const hasStoredSmtp = Boolean(prov.smtpUser && prov.smtpPassEnc);
+				if (mailketingEnvKey || hasMailketingEnvSmtp || prov.apiKeyEnc || hasStoredSmtp) {
+					prov.configured = true;
+					prov.enabled = true;
+					if (mailketingEnvKey && !prov.apiKeyMasked) prov.apiKeyMasked = maskKeyValue(mailketingEnvKey);
+					if (!prov.smtpHost) prov.smtpHost = mailketingSmtpHost || "smtp.mailketing.id";
+					if (!prov.smtpPort) {
+						prov.smtpPort = Number.isFinite(mailketingSmtpPort) && mailketingSmtpPort > 0 ? mailketingSmtpPort : 587;
+					}
+					if (mailketingSmtpUser && !prov.smtpUser) prov.smtpUser = mailketingSmtpUser;
+					if (mailketingSmtpPass && !prov.smtpPassMasked) prov.smtpPassMasked = maskKeyValue(mailketingSmtpPass);
+					if (prov.smtpSecure === undefined && mailketingSmtpSecure !== undefined) {
+						prov.smtpSecure = mailketingSmtpSecure;
+					}
+					if (!prov.transportMode) prov.transportMode = mailketingTransport;
 				}
 			} else if (pType === "zepto" || pType === "zeptomail") {
 				if (zeptoEnvKey || prov.apiKeyEnc) {
@@ -1288,7 +1422,7 @@ export async function revokeRoutingKey(env: MailHubEnv, keyId: string): Promise<
 export async function updateProviderConfig(
 	env: MailHubEnv,
 	providerId: string,
-	updates: Partial<MailHubProviderConfig> & { apiKey?: string; secretKey?: string }
+	updates: Partial<MailHubProviderConfig> & { apiKey?: string; secretKey?: string; smtpPass?: string }
 ): Promise<MailHubProviderConfig> {
 	const state = await getMailHubState(env);
 	const provider = state.providers.find((p) => p.id === providerId);
@@ -1301,6 +1435,15 @@ export async function updateProviderConfig(
 	if (typeof updates.enabled === "boolean") provider.enabled = updates.enabled;
 	if (updates.region) provider.region = updates.region;
 	if (updates.bounceAddress) provider.bounceAddress = updates.bounceAddress;
+	if (typeof updates.smtpHost === "string") provider.smtpHost = updates.smtpHost.trim();
+	if (typeof updates.smtpPort === "number" && Number.isFinite(updates.smtpPort)) {
+		provider.smtpPort = Math.min(65535, Math.max(1, Math.floor(updates.smtpPort)));
+	}
+	if (typeof updates.smtpUser === "string") provider.smtpUser = updates.smtpUser.trim();
+	if (typeof updates.smtpSecure === "boolean") provider.smtpSecure = updates.smtpSecure;
+	if (updates.transportMode === "auto" || updates.transportMode === "api" || updates.transportMode === "smtp") {
+		provider.transportMode = updates.transportMode;
+	}
 
 	if (updates.apiKey && updates.apiKey.trim().length > 0) {
 		const raw = updates.apiKey.trim();
@@ -1314,17 +1457,36 @@ export async function updateProviderConfig(
 		(provider as any).secretKey = updates.secretKey.trim();
 	}
 
+	if (updates.smtpPass && updates.smtpPass.trim().length > 0) {
+		const rawPass = updates.smtpPass.trim();
+		provider.smtpPassEnc = rawPass;
+		provider.smtpPassMasked = maskKeyValue(rawPass);
+	}
+
+	if (provider.apiKeyEnc || (provider.smtpUser && provider.smtpPassEnc)) {
+		provider.configured = true;
+	}
+
 	if (env.DB) {
 		try {
-			const credsPayload: Record<string, string> = {};
+			const credsPayload: Record<string, any> = {};
 			if (provider.apiKeyEnc) {
 				if (provider.provider === "ses") credsPayload.accessKeyId = provider.apiKeyEnc;
 				else if (provider.provider === "zepto" || provider.provider === "zeptomail") credsPayload.sendMailToken = provider.apiKeyEnc;
-				else credsPayload.apiKey = provider.apiKeyEnc;
+				else if (provider.provider === "mailketing") {
+					credsPayload.apiKey = provider.apiKeyEnc;
+					credsPayload.apiToken = provider.apiKeyEnc;
+				} else credsPayload.apiKey = provider.apiKeyEnc;
 			}
 			if ((provider as any).secretKey) credsPayload.secretAccessKey = (provider as any).secretKey;
 			if (provider.region) credsPayload.region = provider.region;
 			if (provider.bounceAddress) credsPayload.bounceAddress = provider.bounceAddress;
+			if (provider.smtpHost) credsPayload.smtpHost = provider.smtpHost;
+			if (provider.smtpPort !== undefined) credsPayload.smtpPort = provider.smtpPort;
+			if (provider.smtpUser) credsPayload.smtpUser = provider.smtpUser;
+			if (provider.smtpPassEnc) credsPayload.smtpPass = provider.smtpPassEnc;
+			if (provider.smtpSecure !== undefined) credsPayload.smtpSecure = provider.smtpSecure;
+			if (provider.transportMode) credsPayload.transportMode = provider.transportMode;
 
 			const credsJson = JSON.stringify(credsPayload);
 			const upd = await env.DB.prepare(

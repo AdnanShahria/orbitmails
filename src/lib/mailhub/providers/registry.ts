@@ -7,6 +7,7 @@ import {
 } from "./crypto";
 import { ProviderError, wrapAsProviderError } from "./error";
 import { MailgunAdapter } from "./mailgun";
+import { MailketingAdapter } from "./mailketing";
 import { ResendAdapter } from "./resend";
 import { SendPulseAdapter } from "./sendpulse";
 import { SesAdapter } from "./ses";
@@ -26,12 +27,14 @@ const adapters: Record<MailHubProviderType, ProviderAdapter> = {
 	ses: new SesAdapter(),
 	zeptomail: new ZeptoMailAdapter(),
 	mailgun: new MailgunAdapter(),
+	mailketing: new MailketingAdapter(),
 	cloudflare: new CloudflareEmailAdapter(),
 };
 
 function normalizeProviderName(provider: MailHubProviderType | string): MailHubProviderType {
 	const lower = String(provider || "").toLowerCase();
 	if (lower === "zepto") return "zeptomail";
+	if (lower === "mailketing_smtp" || lower === "mailketing-smtp") return "mailketing";
 	return lower as MailHubProviderType;
 }
 

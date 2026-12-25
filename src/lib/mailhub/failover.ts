@@ -103,13 +103,19 @@ export async function resolveCandidateCredentials(
 	if (
 		candidate.credential &&
 		(candidate.credential.apiKey ||
+			candidate.credential.apiToken ||
 			candidate.credential.apiKeyEnc ||
 			candidate.credential.sendMailToken ||
 			candidate.credential.accessKeyId ||
-			candidate.credential.emailBinding)
+			candidate.credential.emailBinding ||
+			(candidate.credential.smtpUser && (candidate.credential.smtpPass || candidate.credential.smtpPassEnc)))
 	) {
+		const normalizedKey =
+			candidate.credential.apiKey || candidate.credential.apiToken || candidate.credential.apiKeyEnc;
+		const normalizedSmtpPass = candidate.credential.smtpPass || candidate.credential.smtpPassEnc;
 		return {
-			apiKey: candidate.credential.apiKey || candidate.credential.apiKeyEnc,
+			...(normalizedKey ? { apiKey: normalizedKey, apiToken: normalizedKey } : {}),
+			...(normalizedSmtpPass ? { smtpPass: normalizedSmtpPass } : {}),
 			...candidate.credential,
 		};
 	}
@@ -137,15 +143,23 @@ export async function resolveCandidateCredentials(
 					if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) {
 						const hasSecret = Boolean(
 							parsed.apiKey ||
+								parsed.apiToken ||
 								parsed.sendMailToken ||
 								parsed.accessKeyId ||
-								parsed.emailBinding,
+								parsed.emailBinding ||
+								(parsed.smtpUser && parsed.smtpPass),
 						);
 						if (providerType === "cloudflare") {
 							return { ...parsed, emailBinding: parsed.emailBinding || envAny.EMAIL };
 						}
 						if (hasSecret) {
-							return parsed;
+							return providerType === "mailketing"
+								? {
+										...parsed,
+										...(parsed.apiToken && !parsed.apiKey ? { apiKey: parsed.apiToken } : {}),
+										...(parsed.apiKey && !parsed.apiToken ? { apiToken: parsed.apiKey } : {}),
+									}
+								: parsed;
 						}
 					}
 					if (typeof parsed === "string" && parsed.trim().length > 0) {
@@ -168,15 +182,28 @@ export async function resolveCandidateCredentials(
 		const prov = state.providers?.find(
 			(p) => p.id === candidate.providerCredId || p.provider.toLowerCase() === providerType
 		);
-		const savedKey = prov?.apiKeyEnc || (prov as any)?.apiKey;
-		if (prov && savedKey) {
+		const savedKey = prov?.apiKeyEnc || (prov as any)?.apiKey || (prov as any)?.apiToken;
+		const savedSmtpPass = prov?.smtpPassEnc || (prov as any)?.smtpPass;
+		const hasSavedSmtp = Boolean(prov?.smtpUser && savedSmtpPass);
+		if (prov && (savedKey || hasSavedSmtp)) {
 			return {
-				apiKey: savedKey,
-				sendMailToken: savedKey,
-				accessKeyId: savedKey,
+				...(savedKey
+					? {
+							apiKey: savedKey,
+							apiToken: savedKey,
+							sendMailToken: savedKey,
+							accessKeyId: savedKey,
+						}
+					: {}),
 				secretAccessKey: (prov as any).secretKey || "",
 				region: prov.region || "us-east-1",
 				bounceAddress: prov.bounceAddress,
+				...(prov.smtpHost ? { smtpHost: prov.smtpHost } : {}),
+				...(prov.smtpPort !== undefined ? { smtpPort: prov.smtpPort } : {}),
+				...(prov.smtpUser ? { smtpUser: prov.smtpUser } : {}),
+				...(savedSmtpPass ? { smtpPass: savedSmtpPass } : {}),
+				...(prov.smtpSecure !== undefined ? { smtpSecure: prov.smtpSecure } : {}),
+				...(prov.transportMode ? { transportMode: prov.transportMode } : {}),
 				provider: prov.provider,
 				...(providerType === "cloudflare"
 					? {
@@ -220,6 +247,8 @@ export async function resolveCandidateCredentials(
 				domain: envAny.MAILGUN_DOMAIN || processEnv?.MAILGUN_DOMAIN || "",
 				region: envAny.MAILGUN_REGION || processEnv?.MAILGUN_REGION || "us",
 			};
+		case "mailketing":
+			return { apiKey: "", apiToken: "", smtpHost: "smtp.mailketing.id", smtpPort: 587 };
 		case "ses": {
 			let accessKeyId = "";
 			let secretAccessKey = "";
@@ -299,6 +328,44 @@ function resolveServerEnvCredentials(
 						region: envAny.MAILGUN_REGION || processEnv?.MAILGUN_REGION || "us",
 					}
 				: null;
+		}
+		case "mailketing": {
+			const apiToken = String(
+				envAny.MAILKETING_API_TOKEN ||
+					envAny.MAILKETING_API_KEY ||
+					processEnv?.MAILKETING_API_TOKEN ||
+					processEnv?.MAILKETING_API_KEY ||
+					"",
+			).trim();
+			const smtpUser = String(envAny.MAILKETING_SMTP_USER || processEnv?.MAILKETING_SMTP_USER || "").trim();
+			const smtpPass = String(envAny.MAILKETING_SMTP_PASS || processEnv?.MAILKETING_SMTP_PASS || "").trim();
+			if (!apiToken && !(smtpUser && smtpPass)) return null;
+			const smtpHost = String(
+				envAny.MAILKETING_SMTP_HOST || processEnv?.MAILKETING_SMTP_HOST || "smtp.mailketing.id",
+			).trim();
+			const rawPort = envAny.MAILKETING_SMTP_PORT ?? processEnv?.MAILKETING_SMTP_PORT;
+			const smtpPort = rawPort !== undefined && rawPort !== "" ? Number(rawPort) : 587;
+			const rawSecure = envAny.MAILKETING_SMTP_SECURE ?? processEnv?.MAILKETING_SMTP_SECURE;
+			const smtpSecure =
+				rawSecure === true || rawSecure === "true" || rawSecure === "1"
+					? true
+					: rawSecure === false || rawSecure === "false" || rawSecure === "0"
+					? false
+					: undefined;
+			const rawMode = String(envAny.MAILKETING_TRANSPORT || processEnv?.MAILKETING_TRANSPORT || "auto")
+				.trim()
+				.toLowerCase();
+			const transportMode: "auto" | "api" | "smtp" =
+				rawMode === "api" || rawMode === "smtp" ? rawMode : "auto";
+			return {
+				...(apiToken ? { apiKey: apiToken, apiToken } : {}),
+				smtpHost: smtpHost || "smtp.mailketing.id",
+				smtpPort: Number.isFinite(smtpPort) && smtpPort > 0 ? smtpPort : 587,
+				...(smtpUser ? { smtpUser } : {}),
+				...(smtpPass ? { smtpPass } : {}),
+				...(smtpSecure !== undefined ? { smtpSecure } : {}),
+				transportMode,
+			};
 		}
 		case "ses": {
 			const accessKeyId = String(

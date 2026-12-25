@@ -96,6 +96,18 @@ export async function getOutboundProviderConfig(env: CloudflareEnv, fromAddress:
 		if (primary.provider === "resend") {
 			return { provider: "resend", apiKey: primary.credentials.apiKey };
 		}
+		if (primary.provider === "mailketing") {
+			return {
+				provider: "mailketing",
+				apiKey: primary.credentials.apiKey || primary.credentials.apiToken,
+				smtpHost: primary.credentials.smtpHost,
+				smtpPort: primary.credentials.smtpPort,
+				smtpUser: primary.credentials.smtpUser,
+				smtpPass: primary.credentials.smtpPass,
+				smtpSecure: primary.credentials.smtpSecure,
+				transportMode: primary.credentials.transportMode,
+			};
+		}
 		if (primary.provider === "zeptomail") {
 			return {
 				provider: "zeptomail",
@@ -138,6 +150,7 @@ const FALLBACK_PROVIDER_ORDER: Array<FallbackCandidate["provider"]> = [
 	"sendpulse",
 	"brevo",
 	"resend",
+	"mailketing",
 	"zeptomail",
 	"mailgun",
 	"ses",
@@ -150,6 +163,7 @@ function normalizeFallbackProvider(raw: string): FallbackCandidate["provider"] |
 		lower === "brevo" ||
 		lower === "resend" ||
 		lower === "sendpulse" ||
+		lower === "mailketing" ||
 		lower === "mailgun" ||
 		lower === "ses"
 	) {
@@ -178,6 +192,41 @@ export async function resolveConfiguredMailHubFallbacks(env: CloudflareEnv): Pro
 
 	const sendpulseKey = String(envAny.SENDPULSE_API_KEY || procEnv.SENDPULSE_API_KEY || "").trim();
 	if (sendpulseKey) register("sendpulse", { apiKey: sendpulseKey });
+
+	const mailketingToken = String(
+		envAny.MAILKETING_API_TOKEN ||
+			envAny.MAILKETING_API_KEY ||
+			procEnv.MAILKETING_API_TOKEN ||
+			procEnv.MAILKETING_API_KEY ||
+			"",
+	).trim();
+	const mailketingSmtpUser = String(envAny.MAILKETING_SMTP_USER || procEnv.MAILKETING_SMTP_USER || "").trim();
+	const mailketingSmtpPass = String(envAny.MAILKETING_SMTP_PASS || procEnv.MAILKETING_SMTP_PASS || "").trim();
+	if (mailketingToken || (mailketingSmtpUser && mailketingSmtpPass)) {
+		const rawPort = envAny.MAILKETING_SMTP_PORT ?? procEnv.MAILKETING_SMTP_PORT;
+		const smtpPort = rawPort !== undefined && rawPort !== "" ? Number(rawPort) : 587;
+		const rawSecure = envAny.MAILKETING_SMTP_SECURE ?? procEnv.MAILKETING_SMTP_SECURE;
+		const smtpSecure =
+			rawSecure === true || rawSecure === "true" || rawSecure === "1"
+				? true
+				: rawSecure === false || rawSecure === "false" || rawSecure === "0"
+				? false
+				: undefined;
+		const rawMode = String(envAny.MAILKETING_TRANSPORT || procEnv.MAILKETING_TRANSPORT || "auto")
+			.trim()
+			.toLowerCase();
+		const transportMode: "auto" | "api" | "smtp" =
+			rawMode === "api" || rawMode === "smtp" ? rawMode : "auto";
+		register("mailketing", {
+			...(mailketingToken ? { apiKey: mailketingToken, apiToken: mailketingToken } : {}),
+			smtpHost: String(envAny.MAILKETING_SMTP_HOST || procEnv.MAILKETING_SMTP_HOST || "smtp.mailketing.id").trim(),
+			smtpPort: Number.isFinite(smtpPort) && smtpPort > 0 ? smtpPort : 587,
+			...(mailketingSmtpUser ? { smtpUser: mailketingSmtpUser } : {}),
+			...(mailketingSmtpPass ? { smtpPass: mailketingSmtpPass } : {}),
+			...(smtpSecure !== undefined ? { smtpSecure } : {}),
+			transportMode,
+		});
+	}
 
 	const zeptoKey = String(
 		envAny.ZEPTOMAIL_TOKEN ||
@@ -247,6 +296,24 @@ export async function resolveConfiguredMailHubFallbacks(env: CloudflareEnv): Pro
 							region: String(parsed.region || "us-east-1").trim(),
 						});
 					}
+				} else if (prov === "mailketing") {
+					const apiKey = String(parsed.apiKey || parsed.apiToken || "").trim();
+					const smtpUser = String(parsed.smtpUser || "").trim();
+					const smtpPass = String(parsed.smtpPass || "").trim();
+					if (apiKey || (smtpUser && smtpPass)) {
+						register("mailketing", {
+							...(apiKey ? { apiKey, apiToken: apiKey } : {}),
+							smtpHost: String(parsed.smtpHost || envAny.MAILKETING_SMTP_HOST || "smtp.mailketing.id").trim(),
+							smtpPort:
+								parsed.smtpPort !== undefined && Number.isFinite(Number(parsed.smtpPort))
+									? Number(parsed.smtpPort)
+									: 587,
+							...(smtpUser ? { smtpUser } : {}),
+							...(smtpPass ? { smtpPass } : {}),
+							...(typeof parsed.smtpSecure === "boolean" ? { smtpSecure: parsed.smtpSecure } : {}),
+							...(parsed.transportMode ? { transportMode: parsed.transportMode } : {}),
+						});
+					}
 				} else if (prov === "mailgun") {
 					const apiKey = String(parsed.apiKey || "").trim();
 					if (apiKey) {
@@ -298,7 +365,22 @@ export async function resolveConfiguredMailHubFallbacks(env: CloudflareEnv): Pro
 			if (!provConfig.enabled) continue;
 			const prov = normalizeFallbackProvider(provConfig.provider);
 			if (!prov) continue;
-			const rawKey = String(provConfig.apiKeyEnc || (provConfig as any).apiKey || "").trim();
+			const rawKey = String(provConfig.apiKeyEnc || (provConfig as any).apiKey || (provConfig as any).apiToken || "").trim();
+			const rawSmtpPass = String(provConfig.smtpPassEnc || (provConfig as any).smtpPass || "").trim();
+			if (prov === "mailketing") {
+				if (rawKey || (provConfig.smtpUser && rawSmtpPass)) {
+					register("mailketing", {
+						...(rawKey ? { apiKey: rawKey, apiToken: rawKey } : {}),
+						smtpHost: provConfig.smtpHost || envAny.MAILKETING_SMTP_HOST || "smtp.mailketing.id",
+						smtpPort: provConfig.smtpPort || 587,
+						...(provConfig.smtpUser ? { smtpUser: provConfig.smtpUser } : {}),
+						...(rawSmtpPass ? { smtpPass: rawSmtpPass } : {}),
+						...(provConfig.smtpSecure !== undefined ? { smtpSecure: provConfig.smtpSecure } : {}),
+						...(provConfig.transportMode ? { transportMode: provConfig.transportMode } : {}),
+					});
+				}
+				continue;
+			}
 			if (!rawKey) continue;
 			if (prov === "zeptomail") {
 				register("zeptomail", { sendMailToken: rawKey, bounceAddress: provConfig.bounceAddress });
@@ -536,6 +618,34 @@ export async function sendThroughProvider(
 				if (fallbackResult) return fallbackResult;
 			}
 			throw sendpulseError;
+		}
+	}
+
+	if (config.provider === "mailketing") {
+		try {
+			const result = await sendWithAdapter(
+				"mailketing",
+				{
+					...(config.apiKey ? { apiKey: config.apiKey, apiToken: config.apiKey } : {}),
+					smtpHost: config.smtpHost,
+					smtpPort: config.smtpPort,
+					smtpUser: config.smtpUser,
+					smtpPass: config.smtpPass,
+					smtpSecure: config.smtpSecure,
+					transportMode: config.transportMode,
+				},
+				message,
+				{ idempotencyKey },
+				env,
+			);
+			return { messageId: result.messageId };
+		} catch (mailketingError) {
+			if (shouldFailover(mailketingError)) {
+				const holdMs = shouldHoldBeforeFailover(mailketingError) ? DEFAULT_FAILOVER_HOLD_MS : 0;
+				const fallbackResult = await tryMailHubFallbacks(env, message, idempotencyKey, ["mailketing"], holdMs);
+				if (fallbackResult) return fallbackResult;
+			}
+			throw mailketingError;
 		}
 	}
 

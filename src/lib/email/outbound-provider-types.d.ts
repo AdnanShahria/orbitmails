@@ -9,6 +9,16 @@ export type OutboundProviderConfig =
 	| { provider: "zeptomail"; sendMailToken: string; bounceAddress?: string }
 	| { provider: "ses"; config: AwsConfig }
 	| { provider: "mailgun"; apiKey: string; domain: string; region?: "us" | "eu" }
+	| {
+			provider: "mailketing";
+			apiKey?: string;
+			smtpHost?: string;
+			smtpPort?: number;
+			smtpUser?: string;
+			smtpPass?: string;
+			smtpSecure?: boolean;
+			transportMode?: "auto" | "api" | "smtp";
+	  }
 	| { provider: "brevo_zepto"; brevoApiKey: string; zeptoApiKey?: string; zeptoBounceAddress?: string };
 
 export type OutboundProviderAttachment = {

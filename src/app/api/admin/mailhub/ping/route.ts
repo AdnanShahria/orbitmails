@@ -43,6 +43,7 @@ const PROVIDER_TARGET_ENDPOINTS: Record<string, string> = {
 	zepto: "https://api.zeptomail.com/v1.1/email",
 	zeptomail: "https://api.zeptomail.com/v1.1/email",
 	mailgun: "https://api.mailgun.net/v3/domains",
+	mailketing: "https://api.mailketing.co.id/api/v2/credits",
 	cloudflare: "https://api.cloudflare.com",
 };
 

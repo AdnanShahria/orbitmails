@@ -11,6 +11,7 @@ export type MailHubProviderType =
 	| "ses"
 	| "zeptomail"
 	| "mailgun"
+	| "mailketing"
 	| "cloudflare";
 
 export type ProviderErrorCode =
@@ -63,6 +64,19 @@ export interface MailgunCredentials {
 	region?: "us" | "eu";
 }
 
+export interface MailketingCredentials {
+	apiKey?: string;
+	apiToken?: string;
+	transportMode?: "auto" | "api" | "smtp";
+	apiEndpoint?: string;
+	smtpHost?: string;
+	smtpPort?: number;
+	smtpUser?: string;
+	smtpPass?: string;
+	smtpSecure?: boolean;
+	fromName?: string;
+}
+
 export interface CloudflareCredentials {
 	accountId?: string;
 	apiKey?: string;
@@ -96,6 +110,7 @@ export type AnyProviderCredentials =
 	| ({ provider: "ses" } & SesCredentials)
 	| ({ provider: "zeptomail" } & ZeptoMailCredentials)
 	| ({ provider: "mailgun" } & MailgunCredentials)
+	| ({ provider: "mailketing" } & MailketingCredentials)
 	| ({ provider: "cloudflare" } & CloudflareCredentials);
 
 export interface ProviderAdapter<TCreds = any> {

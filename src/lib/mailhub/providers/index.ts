@@ -8,5 +8,7 @@ export * from "./sendpulse";
 export * from "./zeptomail";
 export * from "./ses";
 export * from "./mailgun";
+export * from "./smtp-client";
+export * from "./mailketing";
 export * from "./cloudflare";
 export * from "./registry";

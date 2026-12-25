@@ -35,6 +35,12 @@ const updateProviderSchema = z.object({
 	secretKey: z.string().trim().optional(),
 	region: z.string().trim().optional(),
 	bounceAddress: z.string().trim().optional(),
+	smtpHost: z.string().trim().max(255).optional(),
+	smtpPort: z.number().int().min(1).max(65535).optional(),
+	smtpUser: z.string().trim().max(255).optional(),
+	smtpPass: z.string().trim().optional(),
+	smtpSecure: z.boolean().optional(),
+	transportMode: z.enum(["auto", "api", "smtp"]).optional(),
 });
 
 export async function POST(request: Request) {
@@ -54,7 +60,16 @@ export async function POST(request: Request) {
 			parsed.data
 		);
 
-		return NextResponse.json({ success: true, provider: updated });
+		const {
+			apiKeyEnc: _omitApiKeyEnc,
+			smtpPassEnc: _omitSmtpPassEnc,
+			...safeProvider
+		} = updated as typeof updated & { apiKey?: string; secretKey?: string; smtpPass?: string };
+		delete safeProvider.apiKey;
+		delete safeProvider.secretKey;
+		delete safeProvider.smtpPass;
+
+		return NextResponse.json({ success: true, provider: safeProvider });
 	} catch (err: any) {
 		console.error("[POST /api/admin/mailhub/providers] Error:", err);
 		return NextResponse.json({ error: err.message || "Failed to update provider" }, { status: 500 });

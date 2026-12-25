@@ -101,6 +101,7 @@ test("MailHub Registry: returns correct adapter instance", () => {
 	assert.ok(mailhub.isSupportedProvider("ses"));
 	assert.ok(mailhub.isSupportedProvider("zeptomail"));
 	assert.ok(mailhub.isSupportedProvider("mailgun"));
+	assert.ok(mailhub.isSupportedProvider("mailketing"));
 	assert.ok(mailhub.isSupportedProvider("cloudflare"));
 	assert.equal(mailhub.isSupportedProvider("unknown_provider"), false);
 
@@ -112,6 +113,9 @@ test("MailHub Registry: returns correct adapter instance", () => {
 
 	const mailgun = mailhub.getProviderAdapter("mailgun");
 	assert.equal(mailgun.provider, "mailgun");
+
+	const mailketing = mailhub.getProviderAdapter("mailketing");
+	assert.equal(mailketing.provider, "mailketing");
 });
 
 test("BrevoAdapter error classification", () => {

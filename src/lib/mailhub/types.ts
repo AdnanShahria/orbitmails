@@ -9,7 +9,7 @@ export type CircuitBreakerState = "closed" | "half-open" | "open";
 
 export interface ProviderCredential {
 	id: string;
-	provider: "brevo" | "resend" | "sendpulse" | "ses" | "zepto" | "mailgun" | "cloudflare" | string;
+	provider: "brevo" | "resend" | "sendpulse" | "ses" | "zepto" | "mailgun" | "mailketing" | "cloudflare" | string;
 	label?: string | null;
 	apiKeyEnc?: string;
 	dailyLimit: number;
@@ -106,6 +106,14 @@ export interface MailHubEnv {
 	ZEPTOMAIL_TOKEN?: string;
 	ZEPTOMAIL_API_KEY?: string;
 	ZEPTO_API_KEY?: string;
+	MAILKETING_API_TOKEN?: string;
+	MAILKETING_API_KEY?: string;
+	MAILKETING_SMTP_HOST?: string;
+	MAILKETING_SMTP_PORT?: string | number;
+	MAILKETING_SMTP_USER?: string;
+	MAILKETING_SMTP_PASS?: string;
+	MAILKETING_SMTP_SECURE?: string | boolean;
+	MAILKETING_TRANSPORT?: "auto" | "api" | "smtp" | string;
 	[key: string]: any;
 }
 

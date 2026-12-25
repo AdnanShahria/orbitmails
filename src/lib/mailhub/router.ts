@@ -199,6 +199,21 @@ function hasUsableProviderConfig(provConfig: MailHubProviderConfig, env: MailHub
 			return hasStoredKey || Boolean(envAny.RESEND_API_KEY || procEnv.RESEND_API_KEY);
 		case "sendpulse":
 			return hasStoredKey || Boolean(envAny.SENDPULSE_API_KEY || procEnv.SENDPULSE_API_KEY);
+		case "mailketing":
+			return (
+				hasStoredKey ||
+				Boolean(
+					envAny.MAILKETING_API_TOKEN ||
+						envAny.MAILKETING_API_KEY ||
+						procEnv.MAILKETING_API_TOKEN ||
+						procEnv.MAILKETING_API_KEY,
+				) ||
+				Boolean(
+					(envAny.MAILKETING_SMTP_USER || procEnv.MAILKETING_SMTP_USER) &&
+						(envAny.MAILKETING_SMTP_PASS || procEnv.MAILKETING_SMTP_PASS),
+				) ||
+				Boolean(provConfig.smtpUser && (provConfig.smtpPassEnc || (provConfig as any).smtpPass))
+			);
 		case "zepto":
 		case "zeptomail":
 			return (
@@ -248,6 +263,7 @@ function appendMissingConfiguredProviders(
 		if (existingCredIds.has(provConfig.id) || existingProviders.has(pType)) continue;
 
 		const storedKey = provConfig.apiKeyEnc || (provConfig as any).apiKey;
+		const storedSmtpPass = provConfig.smtpPassEnc || (provConfig as any).smtpPass;
 		const matchingStateAlloc = state.allocations.find(
 			(a) =>
 				(a.projectId.toLowerCase() === projectId.toLowerCase() ||
@@ -271,10 +287,16 @@ function appendMissingConfiguredProviders(
 				...(storedKey ? { apiKeyEnc: storedKey } : {}),
 				...(provConfig.region ? { region: provConfig.region } : {}),
 				...(provConfig.bounceAddress ? { bounceAddress: provConfig.bounceAddress } : {}),
+				...(provConfig.smtpHost ? { smtpHost: provConfig.smtpHost } : {}),
+				...(provConfig.smtpPort !== undefined ? { smtpPort: provConfig.smtpPort } : {}),
+				...(provConfig.smtpUser ? { smtpUser: provConfig.smtpUser } : {}),
+				...(storedSmtpPass ? { smtpPass: storedSmtpPass, smtpPassEnc: storedSmtpPass } : {}),
+				...(provConfig.smtpSecure !== undefined ? { smtpSecure: provConfig.smtpSecure } : {}),
+				...(provConfig.transportMode ? { transportMode: provConfig.transportMode } : {}),
 				dailyLimit: provConfig.dailyLimit,
 				costPerK: provConfig.costPerK,
 				enabled: provConfig.enabled,
-			},
+			} as ProviderCredential,
 		});
 		existingCredIds.add(provConfig.id);
 		existingProviders.add(pType);
@@ -366,7 +388,12 @@ export async function resolveProjectAllocations(
 						}
 					}
 					const extractedKey =
-						parsedCreds.apiKey || parsedCreds.sendMailToken || parsedCreds.accessKeyId || undefined;
+						parsedCreds.apiKey ||
+						parsedCreds.apiToken ||
+						parsedCreds.sendMailToken ||
+						parsedCreds.accessKeyId ||
+						undefined;
+					const extractedSmtpPass = parsedCreds.smtpPass || parsedCreds.smtpPassEnc || undefined;
 
 					return {
 						projectId: row.projectId,
@@ -383,10 +410,16 @@ export async function resolveProjectAllocations(
 							...(parsedCreds.secretAccessKey ? { secretAccessKey: parsedCreds.secretAccessKey } : {}),
 							...(parsedCreds.region ? { region: parsedCreds.region } : {}),
 							...(parsedCreds.bounceAddress ? { bounceAddress: parsedCreds.bounceAddress } : {}),
+							...(parsedCreds.smtpHost ? { smtpHost: parsedCreds.smtpHost } : {}),
+							...(parsedCreds.smtpPort !== undefined ? { smtpPort: Number(parsedCreds.smtpPort) } : {}),
+							...(parsedCreds.smtpUser ? { smtpUser: parsedCreds.smtpUser } : {}),
+							...(extractedSmtpPass ? { smtpPass: extractedSmtpPass, smtpPassEnc: extractedSmtpPass } : {}),
+							...(parsedCreds.smtpSecure !== undefined ? { smtpSecure: Boolean(parsedCreds.smtpSecure) } : {}),
+							...(parsedCreds.transportMode ? { transportMode: parsedCreds.transportMode } : {}),
 							dailyLimit: Number(row.dailyLimit ?? 0),
 							costPerK: Number(row.costPerK ?? 0),
 							enabled: Boolean(row.enabled ?? true),
-						},
+						} as ProviderCredential,
 					};
 				});
 
@@ -429,6 +462,7 @@ export async function resolveProjectAllocations(
 							? project.providerOrder.indexOf(provConfig.id) + 1
 							: alloc.priority || 1;
 					const storedKey = provConfig.apiKeyEnc || (provConfig as any).apiKey;
+					const storedSmtpPass = provConfig.smtpPassEnc || (provConfig as any).smtpPass;
 
 					result.push({
 						projectId: effectiveProjId,
@@ -442,10 +476,16 @@ export async function resolveProjectAllocations(
 							...(storedKey ? { apiKeyEnc: storedKey } : {}),
 							...(provConfig.region ? { region: provConfig.region } : {}),
 							...(provConfig.bounceAddress ? { bounceAddress: provConfig.bounceAddress } : {}),
+							...(provConfig.smtpHost ? { smtpHost: provConfig.smtpHost } : {}),
+							...(provConfig.smtpPort !== undefined ? { smtpPort: provConfig.smtpPort } : {}),
+							...(provConfig.smtpUser ? { smtpUser: provConfig.smtpUser } : {}),
+							...(storedSmtpPass ? { smtpPass: storedSmtpPass, smtpPassEnc: storedSmtpPass } : {}),
+							...(provConfig.smtpSecure !== undefined ? { smtpSecure: provConfig.smtpSecure } : {}),
+							...(provConfig.transportMode ? { transportMode: provConfig.transportMode } : {}),
 							dailyLimit: provConfig.dailyLimit,
 							costPerK: provConfig.costPerK,
 							enabled: provConfig.enabled,
-						},
+						} as ProviderCredential,
 					});
 				}
 			}
@@ -522,6 +562,33 @@ export async function resolveProjectAllocations(
 		});
 	}
 
+	const mailketingToken = String(
+		envAny.MAILKETING_API_TOKEN ||
+			envAny.MAILKETING_API_KEY ||
+			procEnv.MAILKETING_API_TOKEN ||
+			procEnv.MAILKETING_API_KEY ||
+			"",
+	).trim();
+	const mailketingSmtpUser = String(envAny.MAILKETING_SMTP_USER || procEnv.MAILKETING_SMTP_USER || "").trim();
+	const mailketingSmtpPass = String(envAny.MAILKETING_SMTP_PASS || procEnv.MAILKETING_SMTP_PASS || "").trim();
+	const hasMailketingEnv = Boolean(mailketingToken || (mailketingSmtpUser && mailketingSmtpPass));
+	if (hasMailketingEnv) {
+		fallbackList.push({
+			projectId,
+			providerCredId: "cred_mailketing_default",
+			dailySlice: 25000,
+			priority: 4,
+			credential: {
+				id: "cred_mailketing_default",
+				provider: "mailketing",
+				label: "Mailketing PAYG (Env)",
+				dailyLimit: 25000,
+				costPerK: 0.04,
+				enabled: true,
+			},
+		});
+	}
+
 	const zeptoKey = String(
 		envAny.ZEPTOMAIL_TOKEN ||
 			envAny.ZEPTOMAIL_API_KEY ||
@@ -536,7 +603,7 @@ export async function resolveProjectAllocations(
 			projectId,
 			providerCredId: "cred_zepto_default",
 			dailySlice: 10000,
-			priority: 4,
+			priority: hasMailketingEnv ? 5 : 4,
 			credential: {
 				id: "cred_zepto_default",
 				provider: "zeptomail",

@@ -17,6 +17,12 @@ CF_TOKEN=your_api_token_with_zone_email_permissions
 # These can also be entered in Admin > Domains; values saved there take precedence.
 # RESEND_API_KEY=re_...
 # SENDPULSE_API_KEY=sp_apikey_...
+# MAILKETING_API_TOKEN=your_mailketing_api_v2_token
+# MAILKETING_SMTP_HOST=smtp.mailketing.id
+# MAILKETING_SMTP_PORT=587
+# MAILKETING_SMTP_USER=your_mailketing_smtp_username
+# MAILKETING_SMTP_PASS=your_mailketing_smtp_password
+# MAILKETING_TRANSPORT=auto
 # AWS_ACCESS_KEY_ID=AKIA...
 # AWS_SECRET_ACCESS_KEY=your_secret_access_key
 # AWS_REGION=us-east-1

@@ -41,6 +41,9 @@ async function authorize(request: Request) {
 function normalizeProviderId(providerStr?: string | null): ProviderId {
 	const p = (providerStr || "brevo").toLowerCase();
 	if (p.includes("resend")) return "resend";
+	if (p.includes("sendpulse")) return "sendpulse";
+	if (p.includes("mailketing")) return "mailketing" as ProviderId;
+	if (p.includes("mailgun")) return "mailgun" as ProviderId;
 	if (p.includes("ses")) return "ses";
 	if (p.includes("zepto")) return "zepto";
 	if (p.includes("cloudflare")) return "cloudflare";

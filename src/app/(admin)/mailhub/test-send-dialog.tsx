@@ -832,6 +832,7 @@ export function TestSendDialog({
               <option value="sendpulse">Force SendPulse</option>
               <option value="ses">Force Amazon SES</option>
               <option value="zepto">Force ZeptoMail</option>
+              <option value="mailketing">Force Mailketing (API v2 / SMTP)</option>
               <option value="cloudflare">Force Cloudflare Direct</option>
             </select>
           </div>

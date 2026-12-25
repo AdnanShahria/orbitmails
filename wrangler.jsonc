@@ -1,12 +1,12 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "orbitmails",
+	"name": "orbitmails-2",
 	"main": "./worker.ts",
 	"compatibility_date": "2026-05-20",
 	"keep_vars": true,
 	"vars": {
-		"CF_EMAIL_WORKER_NAME": "orbitmails",
-		"CF_ACCOUNT_ID": "14666fcfc8a4015d8ff3565860e33002"
+		"CF_EMAIL_WORKER_NAME": "orbitmails-2",
+		"CF_ACCOUNT_ID": "359a1c29d36ca0ee0579793cfbacd3cb"
 	},
 	"compatibility_flags": [
 		"nodejs_compat",
@@ -24,7 +24,7 @@
 	"services": [
 		{
 			"binding": "WORKER_SELF_REFERENCE",
-			"service": "orbitmails",
+			"service": "orbitmails-2",
 		},
 	],
 	"durable_objects": {
@@ -98,8 +98,9 @@
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "orbitflare",
-			"migrations_dir": "drizzle/migrations","database_id": "b4c4e894-377a-4b7d-87e1-22bcdab33bb2",
+			"database_name": "orbitmail-2",
+			"migrations_dir": "drizzle/migrations",
+			"database_id": "8d5a37e5-9492-46ce-8849-a3441946aa57",
 		},
 	],
 	"r2_buckets": [

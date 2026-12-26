@@ -717,8 +717,55 @@ export async function sendWithFailover(
 				throw providerError;
 			}
 
-			// Case 2: QUOTA_EXCEEDED -> Mark slice exhausted in KV/DO without penalizing health score
+			// Case 2: QUOTA_EXCEEDED
+			// Distinguish short per-second/burst rate limits (e.g. Resend 2 req/sec 429) from true daily/monthly quota exhaustion!
+			// Never disable a provider for the entire UTC day because of a transient burst 429.
 			if (providerError.code === "QUOTA_EXCEEDED") {
+				const errLower = (providerError.message || "").toLowerCase();
+				const rawName = String((providerError.rawResponse as any)?.name || "").toLowerCase();
+				const isHardQuotaExhausted =
+					providerError.statusCode === 402 ||
+					rawName === "daily_quota_exceeded" ||
+					rawName === "monthly_quota_exceeded" ||
+					errLower.includes("daily") ||
+					errLower.includes("monthly") ||
+					errLower.includes("not_enough_credits") ||
+					errLower.includes("insufficient") ||
+					errLower.includes("credit") ||
+					errLower.includes("quota exceeded") ||
+					errLower.includes("quota exhausted");
+				const isBurstRateLimit =
+					!isHardQuotaExhausted &&
+					(providerError.statusCode === 429 ||
+						rawName === "rate_limit_exceeded" ||
+						errLower.includes("rate limit") ||
+						errLower.includes("too many requests") ||
+						errLower.includes("per second") ||
+						errLower.includes("throttl"));
+
+				if (isBurstRateLimit) {
+					await globalTelemetry.emit(
+						{
+							type: "attempt_failure",
+							deliveryId,
+							projectId,
+							provider,
+							providerCredId,
+							attemptIndex: index + 1,
+							latencyMs,
+							errorCode: providerError.code,
+							errorMessage: `Transient rate limit (not marking daily slice exhausted): ${providerError.message}`,
+							timestamp: Date.now(),
+						},
+						telemetryHook,
+						ctx,
+					);
+					if (index + 1 < candidates.length) {
+						await sleepHold(Math.max(250, params.failoverHoldMs ?? routingOptions?.failoverHoldMs ?? DEFAULT_FAILOVER_HOLD_MS));
+					}
+					continue;
+				}
+
 				await markQuotaSliceExhausted(projectId, providerCredId, dateBucket, env, candidate.dailySlice);
 
 				await globalTelemetry.emit(

@@ -35,6 +35,7 @@ export { QuotaCoordinator } from "./src/lib/router/quota-durable-object";
 import { runHealthMonitoringJob, runDailyDigestJob } from "./src/lib/mailhub/monitoring";
 import { processParallelQueueBatch, type QueuedEmailJob } from "./src/lib/mailhub/high-throughput";
 import { getExponentialBackoffSeconds, isMailHubDlqJob } from "./src/lib/mailhub/dlq";
+import { processD1RetryQueue } from "./src/lib/mailhub/d1-retry-queue";
 import { sendWithFailover } from "./src/lib/mailhub/failover";
 import { processIngestionRequest } from "./src/lib/ingestion";
 
@@ -314,6 +315,9 @@ export default {
 		ctx.waitUntil(runFollowUpReminders(env, scheduledDate));
 		ctx.waitUntil(runCalendarReminders(env, scheduledDate));
 		ctx.waitUntil(sweepImportJobs(env, scheduledDate));
+
+		// Drain persistent D1 retry queue (Workers Free fallback when Cloudflare Queues are unavailable)
+		ctx.waitUntil(processD1RetryQueue(env, 5).catch((error) => console.error("MailHub D1 retry queue drain failed", error)));
 
 		// MailHub Health Monitoring: checks for quota breaches, tripped circuit breakers, and DLQ
 		ctx.waitUntil(runHealthMonitoringJob(env, scheduledDate).catch((error) => console.error("MailHub health monitoring failed", error)));

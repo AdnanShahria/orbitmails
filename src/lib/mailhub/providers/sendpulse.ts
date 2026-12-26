@@ -86,12 +86,13 @@ export class SendPulseAdapter implements ProviderAdapter<SendPulseCredentials> {
 		const latencyMs = Math.round(performance.now() - startTime);
 		const data = (await response.json().catch(() => null)) as {
 			result?: boolean;
+			is_error?: boolean;
 			id?: string;
 			message?: string;
 			error_code?: number;
 		} | null;
 
-		if (!response.ok || data?.result === false) {
+		if (!response.ok || data?.result === false || data?.is_error === true) {
 			throw this.parseError(
 				new Error(data?.message ?? `SendPulse HTTP error ${response.status}`),
 				response.status,

@@ -162,8 +162,18 @@ export async function enqueueDlqJob(
 		}
 	}
 
-	// 3. Fallback to InProcessQueue if running in Node runtime or local dev
-	if (!enqueuedSuccessfully) {
+	// 3. Persistent D1-backed retry queue (Cloudflare Workers Free compatible — survives isolate restarts)
+	if (!enqueuedSuccessfully && !(env as any).DB_RETRY_DISABLED) {
+		try {
+			const { enqueueD1RetryJob } = await import("./d1-retry-queue");
+			enqueuedSuccessfully = await enqueueD1RetryJob(env, job, delaySeconds);
+		} catch (err) {
+			console.warn("[MailHub:DLQ] Failed to persist to D1 retry queue:", err);
+		}
+	}
+
+	// 4. Fallback to InProcessQueue if running in Node runtime or local dev
+	if (!enqueuedSuccessfully && !(env as any).DB_RETRY_DISABLED) {
 		try {
 			const inProcess = openQueue<MailHubDlqJob>("mailhub-dlq");
 			await inProcess.send(job, { delaySeconds });

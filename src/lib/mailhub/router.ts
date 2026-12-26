@@ -200,7 +200,14 @@ function hasUsableProviderConfig(provConfig: MailHubProviderConfig, env: MailHub
 		case "resend":
 			return hasStoredKey || Boolean(envAny.RESEND_API_KEY || procEnv.RESEND_API_KEY);
 		case "sendpulse":
-			return hasStoredKey || Boolean(envAny.SENDPULSE_API_KEY || procEnv.SENDPULSE_API_KEY);
+			return (
+				hasStoredKey ||
+				Boolean(envAny.SENDPULSE_API_KEY || procEnv.SENDPULSE_API_KEY) ||
+				Boolean(
+					(envAny.SENDPULSE_API_USER_ID || procEnv.SENDPULSE_API_USER_ID) &&
+						(envAny.SENDPULSE_API_SECRET || procEnv.SENDPULSE_API_SECRET),
+				)
+			);
 		case "mailketing":
 			return (
 				hasStoredKey ||
@@ -274,7 +281,11 @@ function appendEnvFallbackProviders(
 			label: "SendPulse (Env)",
 			dailyLimit: 400,
 			costPerK: 0,
-			configured: Boolean(String(envAny.SENDPULSE_API_KEY || procEnv.SENDPULSE_API_KEY || "").trim()),
+			configured: Boolean(
+				String(envAny.SENDPULSE_API_KEY || procEnv.SENDPULSE_API_KEY || "").trim() ||
+					(String(envAny.SENDPULSE_API_USER_ID || procEnv.SENDPULSE_API_USER_ID || "").trim() &&
+						String(envAny.SENDPULSE_API_SECRET || procEnv.SENDPULSE_API_SECRET || "").trim()),
+			),
 		},
 		{
 			id: "cred_brevo_default",
@@ -614,7 +625,11 @@ export async function resolveProjectAllocations(
 		typeof process !== "undefined" && process.env ? process.env : {};
 
 	const sendpulseKey = String(envAny.SENDPULSE_API_KEY || procEnv.SENDPULSE_API_KEY || "").trim();
-	if (sendpulseKey) {
+	const sendpulseOAuth = Boolean(
+		String(envAny.SENDPULSE_API_USER_ID || procEnv.SENDPULSE_API_USER_ID || "").trim() &&
+			String(envAny.SENDPULSE_API_SECRET || procEnv.SENDPULSE_API_SECRET || "").trim(),
+	);
+	if (sendpulseKey || sendpulseOAuth) {
 		fallbackList.push({
 			projectId,
 			providerCredId: "cred_sendpulse_default",

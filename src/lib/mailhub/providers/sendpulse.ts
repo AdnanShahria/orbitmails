@@ -11,6 +11,66 @@ import type {
 import { fetchWithTimeout, mintMessageId, toBase64 } from "./utils";
 
 const SENDPULSE_ENDPOINT = "https://api.sendpulse.com/smtp/emails";
+const SENDPULSE_OAUTH_ENDPOINT = "https://api.sendpulse.com/oauth/access_token";
+
+let cachedOAuthToken: { key: string; token: string; expiresAt: number } | null = null;
+
+async function resolveSendPulseBearerToken(
+	credentials: SendPulseCredentials,
+	timeoutMs = 10000,
+): Promise<string> {
+	const rawKey = credentials?.apiKey?.trim() || "";
+	const userId = (credentials as any)?.apiUserId?.trim?.() || "";
+	const secret = (credentials as any)?.apiSecret?.trim?.() || "";
+
+	// Support `client_id:client_secret` packed in apiKey, or explicit apiUserId + apiSecret
+	let oauthId = userId;
+	let oauthSecret = secret;
+	if (!oauthId && !oauthSecret && rawKey.includes(":") && !rawKey.startsWith("sp_")) {
+		const idx = rawKey.indexOf(":");
+		oauthId = rawKey.slice(0, idx).trim();
+		oauthSecret = rawKey.slice(idx + 1).trim();
+	}
+
+	if (oauthId && oauthSecret) {
+		const cacheKey = `${oauthId}:${oauthSecret.slice(0, 6)}`;
+		if (cachedOAuthToken && cachedOAuthToken.key === cacheKey && Date.now() < cachedOAuthToken.expiresAt) {
+			return cachedOAuthToken.token;
+		}
+		const tokenRes = await fetchWithTimeout(
+			SENDPULSE_OAUTH_ENDPOINT,
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					grant_type: "client_credentials",
+					client_id: oauthId,
+					client_secret: oauthSecret,
+				}),
+			},
+			timeoutMs,
+		);
+		const tokenData = (await tokenRes.json().catch(() => null)) as {
+			access_token?: string;
+			expires_in?: number;
+			message?: string;
+		} | null;
+		if (!tokenRes.ok || !tokenData?.access_token) {
+			throw new ProviderError({
+				message: tokenData?.message || `SendPulse OAuth failed (${tokenRes.status})`,
+				code: "AUTHENTICATION_ERROR",
+				provider: "sendpulse",
+				statusCode: tokenRes.status,
+				rawResponse: tokenData,
+			});
+		}
+		const ttlMs = Math.max(60, Number(tokenData.expires_in || 3600) - 60) * 1000;
+		cachedOAuthToken = { key: cacheKey, token: tokenData.access_token, expiresAt: Date.now() + ttlMs };
+		return tokenData.access_token;
+	}
+
+	return rawKey;
+}
 
 function toSendPulseRecipient(addr: string): { email: string; name?: string } {
 	const email = getEmailAddress(addr);
@@ -20,7 +80,7 @@ function toSendPulseRecipient(addr: string): { email: string; name?: string } {
 
 /**
  * SendPulse transactional SMTP REST adapter.
- * Uses a static API key (e.g. `sp_apikey_...`) as a Bearer token against `/smtp/emails`.
+ * Supports both static API key (`sp_apikey_...`) and OAuth (`SENDPULSE_API_USER_ID` + `SENDPULSE_API_SECRET`).
  */
 export class SendPulseAdapter implements ProviderAdapter<SendPulseCredentials> {
 	readonly provider = "sendpulse" as const;
@@ -30,7 +90,8 @@ export class SendPulseAdapter implements ProviderAdapter<SendPulseCredentials> {
 		message: OutboundProviderMessage,
 		options?: ProviderSendOptions,
 	): Promise<ProviderSendResult> {
-		if (!credentials?.apiKey?.trim()) {
+		const hasOAuth = Boolean((credentials as any)?.apiUserId?.trim?.() && (credentials as any)?.apiSecret?.trim?.());
+		if (!credentials?.apiKey?.trim() && !hasOAuth) {
 			throw new ProviderError({
 				message: "SendPulse API key is missing or empty",
 				code: "AUTHENTICATION_ERROR",
@@ -38,6 +99,7 @@ export class SendPulseAdapter implements ProviderAdapter<SendPulseCredentials> {
 			});
 		}
 
+		const bearerToken = await resolveSendPulseBearerToken(credentials, options?.timeoutMs ?? 10000);
 		const senderEmail = getEmailAddress(message.from);
 		const senderName = getEmailDisplayName(message.from);
 		const messageId = message.headers?.["Message-ID"] ?? mintMessageId(message.from);
@@ -70,7 +132,7 @@ export class SendPulseAdapter implements ProviderAdapter<SendPulseCredentials> {
 				{
 					method: "POST",
 					headers: {
-						Authorization: `Bearer ${credentials.apiKey.trim()}`,
+						Authorization: `Bearer ${bearerToken}`,
 						"Content-Type": "application/json",
 						Accept: "application/json",
 					},

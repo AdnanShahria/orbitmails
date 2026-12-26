@@ -299,6 +299,9 @@ function resolveServerEnvCredentials(
 		}
 		case "sendpulse": {
 			const apiKey = String(envAny.SENDPULSE_API_KEY || processEnv?.SENDPULSE_API_KEY || "").trim();
+			const apiUserId = String(envAny.SENDPULSE_API_USER_ID || processEnv?.SENDPULSE_API_USER_ID || "").trim();
+			const apiSecret = String(envAny.SENDPULSE_API_SECRET || processEnv?.SENDPULSE_API_SECRET || "").trim();
+			if (apiUserId && apiSecret) return { apiKey, apiUserId, apiSecret };
 			return apiKey ? { apiKey } : null;
 		}
 		case "zepto":

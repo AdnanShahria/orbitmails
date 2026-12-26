@@ -40,31 +40,27 @@ export class ResendAdapter implements ProviderAdapter<ResendCredentials> {
 			effectiveFrom = `${displayName} <onboarding@resend.dev>`;
 		}
 
-		const payload: Record<string, any> = {
-			from: effectiveFrom,
-			to: message.to,
-			...(message.cc?.length ? { cc: message.cc } : {}),
-			...(message.bcc?.length ? { bcc: message.bcc } : {}),
-			subject: message.subject,
-			html: message.html,
-			text: message.text,
-			headers: { ...message.headers, "Message-ID": messageId },
-			attachments: message.attachments?.map((attachment) => ({
-				filename: attachment.filename,
-				content: toBase64(attachment.content),
-				content_type: attachment.type,
-				...(attachment.disposition === "inline" && attachment.contentId
-					? { content_id: attachment.contentId }
-					: {}),
-			})),
-			...(tags?.length ? { tags } : {}),
-		};
-
-		const startTime = performance.now();
-		let response: Response;
-
-		try {
-			response = await fetchWithTimeout(
+		const doSend = async (fromAddr: string) => {
+			const payload: Record<string, any> = {
+				from: fromAddr,
+				to: message.to,
+				...(message.cc?.length ? { cc: message.cc } : {}),
+				...(message.bcc?.length ? { bcc: message.bcc } : {}),
+				subject: message.subject,
+				html: message.html,
+				text: message.text,
+				headers: { ...message.headers, "Message-ID": messageId },
+				attachments: message.attachments?.map((attachment) => ({
+					filename: attachment.filename,
+					content: toBase64(attachment.content),
+					content_type: attachment.type,
+					...(attachment.disposition === "inline" && attachment.contentId
+						? { content_id: attachment.contentId }
+						: {}),
+				})),
+				...(tags?.length ? { tags } : {}),
+			};
+			return fetchWithTimeout(
 				RESEND_ENDPOINT,
 				{
 					method: "POST",
@@ -79,25 +75,77 @@ export class ResendAdapter implements ProviderAdapter<ResendCredentials> {
 				},
 				options?.timeoutMs ?? 15000,
 			);
+		};
+
+		const startTime = performance.now();
+		let response: Response;
+
+		try {
+			response = await doSend(effectiveFrom);
 		} catch (err) {
 			const latencyMs = Math.round(performance.now() - startTime);
 			throw this.parseError(err, undefined, { latencyMs });
 		}
 
-		const latencyMs = Math.round(performance.now() - startTime);
-
+		// If sending from a subdomain (e.g. contact@mail.orbitsaas.cloud) fails because only
+		// the root domain (orbitsaas.cloud) is verified on Resend, retry once with the root domain.
 		if (!response.ok) {
-			const body = (await response.json().catch(() => null)) as {
+			const firstBody = (await response.json().catch(() => null)) as {
 				message?: string;
 				name?: string;
 				statusCode?: number;
 			} | null;
+			const firstMsg = String(firstBody?.message || "").toLowerCase();
+			const isUnverifiedDomain =
+				response.status === 403 ||
+				firstBody?.name === "domain_not_verified" ||
+				firstMsg.includes("not verified");
+
+			const rootFromMatch = effectiveFrom.match(/^(.*?)<([^@>]+)@mail\.([^>]+)>$/i) ||
+				effectiveFrom.match(/^()([^@\s]+)@mail\.([^\s]+)$/i);
+			if (isUnverifiedDomain && rootFromMatch) {
+				const displayPrefix = rootFromMatch[1].trim();
+				const rootEmail = `${rootFromMatch[2]}@${rootFromMatch[3]}`;
+				const fallbackFrom = displayPrefix ? `${displayPrefix} <${rootEmail}>` : rootEmail;
+				try {
+					const retryRes = await doSend(fallbackFrom);
+					if (retryRes.ok) {
+						const retryData = (await retryRes.json().catch(() => null)) as { id?: string } | null;
+						const latencyMs = Math.round(performance.now() - startTime);
+						return {
+							success: true,
+							provider: this.provider,
+							messageId,
+							providerMessageId: retryData?.id ? `<${retryData.id}@resend.com>` : messageId,
+							timestamp: Date.now(),
+							latencyMs,
+							raw: retryData,
+						};
+					}
+					const retryBody = (await retryRes.json().catch(() => null)) as {
+						message?: string;
+						name?: string;
+						statusCode?: number;
+					} | null;
+					throw this.parseError(
+						new Error(retryBody?.message ?? `Resend HTTP error ${retryRes.status}`),
+						retryRes.status,
+						retryBody,
+					);
+				} catch (retryErr) {
+					if (retryErr instanceof ProviderError) throw retryErr;
+					// Fall through to report the original unverified-domain error
+				}
+			}
+
 			throw this.parseError(
-				new Error(body?.message ?? `Resend HTTP error ${response.status}`),
+				new Error(firstBody?.message ?? `Resend HTTP error ${response.status}`),
 				response.status,
-				body,
+				firstBody,
 			);
 		}
+
+		const latencyMs = Math.round(performance.now() - startTime);
 
 		const data = (await response.json().catch(() => null)) as { id?: string } | null;
 		const providerMessageId = data?.id ? `<${data.id}@resend.com>` : messageId;

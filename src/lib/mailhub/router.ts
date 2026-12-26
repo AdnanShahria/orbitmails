@@ -187,7 +187,7 @@ export async function getProviderHealth(
 }
 
 function hasUsableProviderConfig(provConfig: MailHubProviderConfig, env: MailHubEnv): boolean {
-	if (!provConfig.enabled || !provConfig.configured) return false;
+	if (!provConfig.enabled) return false;
 	const pType = provConfig.provider.toLowerCase();
 	const envAny = env as Record<string, any>;
 	const procEnv: Record<string, any> = typeof process !== "undefined" && process.env ? process.env : {};
@@ -242,7 +242,87 @@ function hasUsableProviderConfig(provConfig: MailHubProviderConfig, env: MailHub
 					(procEnv.CF_ACCOUNT_ID && procEnv.CF_TOKEN),
 			);
 		default:
-			return hasStoredKey;
+			return Boolean(provConfig.configured && hasStoredKey);
+	}
+}
+
+function appendEnvFallbackProviders(
+	target: Array<ProjectAllocation & { credential: ProviderCredential }>,
+	projectId: string,
+	env: MailHubEnv,
+	disabledProviders?: Set<string>,
+): void {
+	const existingProviders = new Set(target.map((a) => a.credential.provider.toLowerCase()));
+	const envAny = env as Record<string, any>;
+	const procEnv: Record<string, string | undefined> =
+		typeof process !== "undefined" && process.env ? process.env : {};
+	let nextPriority = target.reduce((max, a) => Math.max(max, a.priority || 0), 0) + 1;
+
+	const envCandidates: Array<{
+		id: string;
+		provider: string;
+		label: string;
+		dailyLimit: number;
+		costPerK: number;
+		configured: boolean;
+	}> = [
+		{
+			id: "cred_sendpulse_default",
+			provider: "sendpulse",
+			label: "SendPulse (Env)",
+			dailyLimit: 400,
+			costPerK: 0,
+			configured: Boolean(String(envAny.SENDPULSE_API_KEY || procEnv.SENDPULSE_API_KEY || "").trim()),
+		},
+		{
+			id: "cred_brevo_default",
+			provider: "brevo",
+			label: "Brevo (Env)",
+			dailyLimit: 300,
+			costPerK: 0,
+			configured: Boolean(String(envAny.BREVO_API_KEY || procEnv.BREVO_API_KEY || "").trim()),
+		},
+		{
+			id: "cred_resend_default",
+			provider: "resend",
+			label: "Resend (Env)",
+			dailyLimit: 100,
+			costPerK: 0,
+			configured: Boolean(String(envAny.RESEND_API_KEY || procEnv.RESEND_API_KEY || "").trim()),
+		},
+		{
+			id: "cred_cloudflare_default",
+			provider: "cloudflare",
+			label: "Cloudflare Native Email (Env)",
+			dailyLimit: 10000,
+			costPerK: 0,
+			configured: Boolean(
+				(envAny.EMAIL && typeof envAny.EMAIL.send === "function") ||
+					(envAny.CF_ACCOUNT_ID && envAny.CF_TOKEN) ||
+					(procEnv.CF_ACCOUNT_ID && procEnv.CF_TOKEN),
+			),
+		},
+	];
+
+	for (const cand of envCandidates) {
+		if (!cand.configured) continue;
+		if (existingProviders.has(cand.provider)) continue;
+		if (disabledProviders?.has(cand.provider)) continue;
+		target.push({
+			projectId,
+			providerCredId: cand.id,
+			dailySlice: cand.dailyLimit,
+			priority: nextPriority++,
+			credential: {
+				id: cand.id,
+				provider: cand.provider,
+				label: cand.label,
+				dailyLimit: cand.dailyLimit,
+				costPerK: cand.costPerK,
+				enabled: true,
+			},
+		});
+		existingProviders.add(cand.provider);
 	}
 }
 
@@ -423,6 +503,21 @@ export async function resolveProjectAllocations(
 					};
 				});
 
+				// Always append other usable configured providers (SendPulse/Brevo/Resend/Cloudflare)
+				// so a single failing D1 allocation (e.g. Mailketing) cannot block failover.
+				let disabledProviders: Set<string> | undefined;
+				try {
+					const state = await getMailHubState(env);
+					disabledProviders = new Set(
+						state.providers
+							.filter((p) => !p.enabled)
+							.map((p) => p.provider.toLowerCase()),
+					);
+					appendMissingConfiguredProviders(d1Allocations, projectId, state, env);
+				} catch {
+					// Still fall through to env fallback appending below
+				}
+				appendEnvFallbackProviders(d1Allocations, projectId, env, disabledProviders);
 				return d1Allocations;
 			}
 		} catch {
@@ -491,6 +586,12 @@ export async function resolveProjectAllocations(
 			}
 
 			appendMissingConfiguredProviders(result, effectiveProjId, state, env);
+			const disabledProviders = new Set(
+				state.providers
+					.filter((p) => !p.enabled)
+					.map((p) => p.provider.toLowerCase()),
+			);
+			appendEnvFallbackProviders(result, effectiveProjId, env, disabledProviders);
 
 			if (result.length > 0) {
 				result.sort((a, b) => a.priority - b.priority);

@@ -189,6 +189,8 @@ export async function getProviderHealth(
 function hasUsableProviderConfig(provConfig: MailHubProviderConfig, env: MailHubEnv): boolean {
 	if (!provConfig.enabled) return false;
 	const pType = provConfig.provider.toLowerCase();
+	// Mailketing is disabled from automatic routing (rejects OrbitMail sender domains)
+	if (pType === "mailketing") return false;
 	const envAny = env as Record<string, any>;
 	const procEnv: Record<string, any> = typeof process !== "undefined" && process.env ? process.env : {};
 	const hasStoredKey = Boolean(provConfig.apiKeyEnc || (provConfig as any).apiKey);
@@ -456,7 +458,9 @@ export async function resolveProjectAllocations(
 			`;
 			const { results } = await env.DB.prepare(query).bind(...idVariants).all();
 			if (results && results.length > 0) {
-				const d1Allocations: Array<ProjectAllocation & { credential: ProviderCredential }> = results.map((row: any) => {
+				const d1Allocations: Array<ProjectAllocation & { credential: ProviderCredential }> = results
+					.filter((row: any) => String(row.provider || "").toLowerCase() !== "mailketing")
+					.map((row: any) => {
 					let parsedCreds: Record<string, any> = {};
 					if (row.creds) {
 						try {
@@ -551,7 +555,7 @@ export async function resolveProjectAllocations(
 				const provConfig = state.providers.find(
 					(p) => p.id === alloc.providerId || p.provider === alloc.providerId
 				);
-				if (provConfig && provConfig.enabled) {
+				if (provConfig && provConfig.enabled && provConfig.provider.toLowerCase() !== "mailketing") {
 					const priority =
 						project.providerOrder?.indexOf(provConfig.id) >= 0
 							? project.providerOrder.indexOf(provConfig.id) + 1
@@ -663,33 +667,6 @@ export async function resolveProjectAllocations(
 		});
 	}
 
-	const mailketingToken = String(
-		envAny.MAILKETING_API_TOKEN ||
-			envAny.MAILKETING_API_KEY ||
-			procEnv.MAILKETING_API_TOKEN ||
-			procEnv.MAILKETING_API_KEY ||
-			"",
-	).trim();
-	const mailketingSmtpUser = String(envAny.MAILKETING_SMTP_USER || procEnv.MAILKETING_SMTP_USER || "").trim();
-	const mailketingSmtpPass = String(envAny.MAILKETING_SMTP_PASS || procEnv.MAILKETING_SMTP_PASS || "").trim();
-	const hasMailketingEnv = Boolean(mailketingToken || (mailketingSmtpUser && mailketingSmtpPass));
-	if (hasMailketingEnv) {
-		fallbackList.push({
-			projectId,
-			providerCredId: "cred_mailketing_default",
-			dailySlice: 25000,
-			priority: 4,
-			credential: {
-				id: "cred_mailketing_default",
-				provider: "mailketing",
-				label: "Mailketing PAYG (Env)",
-				dailyLimit: 25000,
-				costPerK: 0.04,
-				enabled: true,
-			},
-		});
-	}
-
 	const zeptoKey = String(
 		envAny.ZEPTOMAIL_TOKEN ||
 			envAny.ZEPTOMAIL_API_KEY ||
@@ -704,7 +681,7 @@ export async function resolveProjectAllocations(
 			projectId,
 			providerCredId: "cred_zepto_default",
 			dailySlice: 10000,
-			priority: hasMailketingEnv ? 5 : 4,
+			priority: 4,
 			credential: {
 				id: "cred_zepto_default",
 				provider: "zeptomail",
@@ -747,7 +724,7 @@ export async function buildCandidateProviders(
 			const fallbackCreds = await env.DB.prepare(
 				`SELECT id, provider, label, daily_limit as dailyLimit, cost_per_k as costPerK, enabled 
 				 FROM provider_credentials 
-				 WHERE enabled = 1 AND (cost_per_k > 0 OR provider = 'ses')
+				 WHERE enabled = 1 AND LOWER(provider) != 'mailketing' AND (cost_per_k > 0 OR provider = 'ses')
 				 LIMIT 1`,
 			).first();
 

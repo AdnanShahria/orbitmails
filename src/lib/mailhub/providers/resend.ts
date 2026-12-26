@@ -136,14 +136,20 @@ export class ResendAdapter implements ProviderAdapter<ResendCredentials> {
 		) {
 			code = "QUOTA_EXCEEDED";
 		}
-		// 2. Authentication
+		// 2. Authentication / Provider-specific sender verification
+		// Treat unverified domain/sender as AUTHENTICATION_ERROR so failover tries other providers
+		// (e.g. Cloudflare / SendPulse / Brevo) instead of hard-aborting as INVALID_PAYLOAD.
 		else if (
 			status === 401 ||
 			status === 403 ||
 			name === "invalid_api_key" ||
 			name === "missing_api_key" ||
 			name === "restricted_api_key" ||
-			lowerMsg.includes("api key")
+			name === "domain_not_verified" ||
+			name === "invalid_from_address" ||
+			lowerMsg.includes("api key") ||
+			lowerMsg.includes("not verified") ||
+			lowerMsg.includes("domain is not verified")
 		) {
 			code = "AUTHENTICATION_ERROR";
 		}
@@ -153,10 +159,7 @@ export class ResendAdapter implements ProviderAdapter<ResendCredentials> {
 			status === 422 ||
 			name === "validation_error" ||
 			name === "missing_required_field" ||
-			name === "invalid_from_address" ||
-			name === "domain_not_verified" ||
-			lowerMsg.includes("validation") ||
-			lowerMsg.includes("verify")
+			lowerMsg.includes("validation")
 		) {
 			code = "INVALID_PAYLOAD";
 		}

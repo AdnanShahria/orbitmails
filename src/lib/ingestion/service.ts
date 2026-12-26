@@ -564,9 +564,12 @@ export async function sendSingleNormalizedMessage(
 			failoverResult.message ||
 			"Delivery failed across all providers";
 
-		const failureDetail = lastAttempt?.message
-			? `Email delivery failed (${lastAttempt.provider}): ${cleanProviderErrorMessage(lastAttempt.message) || lastAttempt.message}`
-			: realErrorSummary;
+		const failureDetail =
+			failedAttempts.length > 1
+				? `Email delivery failed across ${failedAttempts.length} provider(s): ${realErrorSummary}`
+				: lastAttempt?.message
+				? `Email delivery failed (${lastAttempt.provider}): ${cleanProviderErrorMessage(lastAttempt.message) || lastAttempt.message}`
+				: realErrorSummary;
 
 		try {
 			const logEntry = createSendLogEntry({

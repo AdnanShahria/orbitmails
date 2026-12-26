@@ -137,14 +137,16 @@ export class SendPulseAdapter implements ProviderAdapter<SendPulseCredentials> {
 			lowerMsg.includes("unauthorized") ||
 			lowerMsg.includes("invalid token") ||
 			lowerMsg.includes("api key") ||
-			lowerMsg.includes("authentication")
+			lowerMsg.includes("authentication") ||
+			lowerMsg.includes("not verified") ||
+			lowerMsg.includes("unverified") ||
+			lowerMsg.includes("sender")
 		) {
 			code = "AUTHENTICATION_ERROR";
 		} else if (
 			status === 400 ||
 			status === 422 ||
 			lowerMsg.includes("invalid") ||
-			lowerMsg.includes("sender") ||
 			lowerMsg.includes("recipient") ||
 			lowerMsg.includes("empty")
 		) {
